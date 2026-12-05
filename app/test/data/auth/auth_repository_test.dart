@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -81,6 +82,47 @@ void main() {
     );
     expect(tokenStore.savedTokens, isNull);
   });
+
+  test(
+    'does not overwrite a newer session when login responses arrive out of order',
+    () async {
+      final firstResponse = Completer<ResponseBody>();
+      final secondResponse = Completer<ResponseBody>();
+      final firstRequestStarted = Completer<void>();
+      final secondRequestStarted = Completer<void>();
+      var requestCount = 0;
+      adapter.responseHandler = (_) {
+        requestCount++;
+        if (requestCount == 1) {
+          firstRequestStarted.complete();
+          return firstResponse.future;
+        }
+
+        secondRequestStarted.complete();
+        return secondResponse.future;
+      };
+
+      final firstLogin = repository.login(
+        email: 'first@example.test',
+        password: 'secret',
+      );
+      await firstRequestStarted.future;
+
+      final secondLogin = repository.login(
+        email: 'second@example.test',
+        password: 'secret',
+      );
+      await secondRequestStarted.future;
+
+      secondResponse.complete(_tokenResponse('new-access-token'));
+      await secondLogin;
+      expect(tokenStore.savedTokens?.accessToken, 'new-access-token');
+
+      firstResponse.complete(_tokenResponse('old-access-token'));
+      await firstLogin;
+      expect(tokenStore.savedTokens?.accessToken, 'new-access-token');
+    },
+  );
 }
 
 class _MemoryAuthTokenStore implements AuthTokenStore {
@@ -96,6 +138,7 @@ class _LoginAdapter implements HttpClientAdapter {
   int statusCode = 200;
   Object? responseData;
   RequestOptions? requestOptions;
+  Future<ResponseBody> Function(RequestOptions options)? responseHandler;
 
   @override
   Future<ResponseBody> fetch(
@@ -104,6 +147,11 @@ class _LoginAdapter implements HttpClientAdapter {
     Future<void>? cancelFuture,
   ) async {
     requestOptions = options;
+    final handler = responseHandler;
+    if (handler != null) {
+      return handler(options);
+    }
+
     return ResponseBody.fromString(
       jsonEncode(responseData),
       statusCode,
@@ -115,4 +163,18 @@ class _LoginAdapter implements HttpClientAdapter {
 
   @override
   void close({bool force = false}) {}
+}
+
+ResponseBody _tokenResponse(String accessToken) {
+  return ResponseBody.fromString(
+    jsonEncode({
+      'accessToken': accessToken,
+      'refreshToken': '$accessToken-refresh',
+      'expiresAt': '2026-11-23T20:30:00Z',
+    }),
+    200,
+    headers: {
+      Headers.contentTypeHeader: [Headers.jsonContentType],
+    },
+  );
 }

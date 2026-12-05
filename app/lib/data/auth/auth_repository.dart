@@ -93,6 +93,7 @@ class AuthRepository {
 
   final Dio _client;
   final AuthTokenStore _tokenStore;
+  int _loginAttempt = 0;
 
   Future<AuthTokens> login({
     required String email,
@@ -103,6 +104,7 @@ class AuthRepository {
       throw const AuthException('Ingresa tu correo y contraseña.');
     }
 
+    final loginAttempt = ++_loginAttempt;
     late final Response<Object?> response;
     try {
       response = await _client.post<Object?>(
@@ -114,7 +116,9 @@ class AuthRepository {
     }
 
     final tokens = AuthTokens.fromJson(response.data);
-    await _tokenStore.save(tokens);
+    if (loginAttempt == _loginAttempt) {
+      await _tokenStore.save(tokens);
+    }
     return tokens;
   }
 
