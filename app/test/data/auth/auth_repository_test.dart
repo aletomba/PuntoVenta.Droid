@@ -36,6 +36,7 @@ void main() {
       password: 'secret',
     );
 
+    expect(tokens, isNotNull);
     final request = adapter.requestOptions!;
     final requestData = request.data;
     final credentials = requestData is String
@@ -44,9 +45,9 @@ void main() {
     expect(request.method, 'POST');
     expect(request.path, '/auth/login');
     expect(credentials, {'email': 'user@example.test', 'password': 'secret'});
-    expect(tokens.accessToken, 'access-token');
-    expect(tokens.refreshToken, 'refresh-token');
-    expect(tokens.expiresAt.isUtc, isTrue);
+    expect(tokens?.accessToken, 'access-token');
+    expect(tokens?.refreshToken, 'refresh-token');
+    expect(tokens?.expiresAt.isUtc, isTrue);
     expect(tokenStore.savedTokens, tokens);
   });
 
@@ -115,12 +116,114 @@ void main() {
       await secondRequestStarted.future;
 
       secondResponse.complete(_tokenResponse('new-access-token'));
-      await secondLogin;
+      final secondTokens = await secondLogin;
+      expect(secondTokens?.accessToken, 'new-access-token');
       expect(tokenStore.savedTokens?.accessToken, 'new-access-token');
 
       firstResponse.complete(_tokenResponse('old-access-token'));
-      await firstLogin;
+      final firstTokens = await firstLogin;
+      expect(firstTokens, isNull);
       expect(tokenStore.savedTokens?.accessToken, 'new-access-token');
+    },
+  );
+
+  test(
+    'serializes token writes when a newer login finishes during an older write',
+    () async {
+      final store = _ControlledAuthTokenStore();
+      repository = AuthRepository(client, store);
+      final firstResponse = Completer<ResponseBody>();
+      final secondResponse = Completer<ResponseBody>();
+      final firstRequestStarted = Completer<void>();
+      final secondRequestStarted = Completer<void>();
+      var requestCount = 0;
+      adapter.responseHandler = (_) {
+        requestCount++;
+        if (requestCount == 1) {
+          firstRequestStarted.complete();
+          return firstResponse.future;
+        }
+
+        secondRequestStarted.complete();
+        return secondResponse.future;
+      };
+
+      final firstLogin = repository.login(
+        email: 'first@example.test',
+        password: 'secret',
+      );
+      await firstRequestStarted.future;
+      firstResponse.complete(_tokenResponse('old-access-token'));
+      await store.firstSaveStarted.future;
+
+      final secondLogin = repository.login(
+        email: 'second@example.test',
+        password: 'secret',
+      );
+      await secondRequestStarted.future;
+      secondResponse.complete(_tokenResponse('new-access-token'));
+      await Future<void>.delayed(Duration.zero);
+      expect(store.pendingWrites, hasLength(1));
+
+      store.pendingWrites[0].complete();
+      expect(await firstLogin, isNull);
+      await store.secondSaveStarted.future;
+      store.pendingWrites[1].complete();
+
+      final secondTokens = await secondLogin;
+      expect(secondTokens?.accessToken, 'new-access-token');
+      expect(store.savedTokens?.accessToken, 'new-access-token');
+    },
+  );
+
+  test(
+    'continues with the newer login when an older token write fails',
+    () async {
+      final store = _ControlledAuthTokenStore();
+      repository = AuthRepository(client, store);
+      final firstResponse = Completer<ResponseBody>();
+      final secondResponse = Completer<ResponseBody>();
+      final firstRequestStarted = Completer<void>();
+      final secondRequestStarted = Completer<void>();
+      var requestCount = 0;
+      adapter.responseHandler = (_) {
+        requestCount++;
+        if (requestCount == 1) {
+          firstRequestStarted.complete();
+          return firstResponse.future;
+        }
+
+        secondRequestStarted.complete();
+        return secondResponse.future;
+      };
+
+      final firstLogin = repository.login(
+        email: 'first@example.test',
+        password: 'secret',
+      );
+      await firstRequestStarted.future;
+      firstResponse.complete(_tokenResponse('old-access-token'));
+      await store.firstSaveStarted.future;
+
+      final secondLogin = repository.login(
+        email: 'second@example.test',
+        password: 'secret',
+      );
+      await secondRequestStarted.future;
+      secondResponse.complete(_tokenResponse('new-access-token'));
+      await Future<void>.delayed(Duration.zero);
+      expect(store.pendingWrites, hasLength(1));
+
+      store.pendingWrites[0].completeError(
+        const AuthException('No se pudieron guardar las credenciales.'),
+      );
+      await expectLater(firstLogin, throwsA(isA<AuthException>()));
+      await store.secondSaveStarted.future;
+      store.pendingWrites[1].complete();
+
+      final secondTokens = await secondLogin;
+      expect(secondTokens?.accessToken, 'new-access-token');
+      expect(store.savedTokens?.accessToken, 'new-access-token');
     },
   );
 }
@@ -131,6 +234,30 @@ class _MemoryAuthTokenStore implements AuthTokenStore {
   @override
   Future<void> save(AuthTokens tokens) async {
     savedTokens = tokens;
+  }
+}
+
+class _ControlledAuthTokenStore implements AuthTokenStore {
+  final firstSaveStarted = Completer<void>();
+  final secondSaveStarted = Completer<void>();
+  final pendingWrites = <Completer<void>>[];
+  AuthTokens? savedTokens;
+
+  @override
+  Future<void> save(AuthTokens tokens) {
+    final write = Completer<void>();
+    final writeIndex = pendingWrites.length;
+    pendingWrites.add(write);
+
+    if (writeIndex == 0) {
+      firstSaveStarted.complete();
+    } else if (writeIndex == 1) {
+      secondSaveStarted.complete();
+    }
+
+    return write.future.then((_) {
+      savedTokens = tokens;
+    });
   }
 }
 

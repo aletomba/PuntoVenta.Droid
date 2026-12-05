@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:dio/dio.dart';
@@ -94,8 +95,9 @@ class AuthRepository {
   final Dio _client;
   final AuthTokenStore _tokenStore;
   int _loginAttempt = 0;
+  Future<void> _tokenWriteQueue = Future<void>.value();
 
-  Future<AuthTokens> login({
+  Future<AuthTokens?> login({
     required String email,
     required String password,
   }) async {
@@ -116,10 +118,29 @@ class AuthRepository {
     }
 
     final tokens = AuthTokens.fromJson(response.data);
-    if (loginAttempt == _loginAttempt) {
-      await _tokenStore.save(tokens);
+    final isCurrentAttempt = await _saveTokensIfCurrent(loginAttempt, tokens);
+    if (!isCurrentAttempt || loginAttempt != _loginAttempt) {
+      return null;
     }
     return tokens;
+  }
+
+  Future<bool> _saveTokensIfCurrent(int loginAttempt, AuthTokens tokens) async {
+    final previousWrite = _tokenWriteQueue;
+    final completedWrite = Completer<void>();
+    _tokenWriteQueue = completedWrite.future;
+
+    try {
+      await previousWrite;
+      if (loginAttempt != _loginAttempt) {
+        return false;
+      }
+
+      await _tokenStore.save(tokens);
+      return loginAttempt == _loginAttempt;
+    } finally {
+      completedWrite.complete();
+    }
   }
 
   AuthException _loginException(DioException error) {

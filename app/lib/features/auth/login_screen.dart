@@ -31,13 +31,13 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
 
     setState(() => _isSubmitting = true);
     try {
-      await ref
+      final tokens = await ref
           .read(authRepositoryProvider)
           .login(
             email: _emailController.text,
             password: _passwordController.text,
           );
-      if (!mounted) {
+      if (!mounted || tokens == null) {
         return;
       }
 
