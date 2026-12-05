@@ -62,7 +62,7 @@ class AuthTokens {
 }
 
 abstract interface class AuthTokenStore {
-  Future<void> save(AuthTokens tokens);
+  Future<bool> saveIfCurrent(AuthTokens tokens, bool Function() isCurrent);
 }
 
 class SecureAuthTokenStore implements AuthTokenStore {
@@ -73,9 +73,23 @@ class SecureAuthTokenStore implements AuthTokenStore {
   final FlutterSecureStorage _storage;
 
   @override
-  Future<void> save(AuthTokens tokens) async {
+  Future<bool> saveIfCurrent(
+    AuthTokens tokens,
+    bool Function() isCurrent,
+  ) async {
     try {
+      final previousValue = await _storage.read(key: _tokensKey);
+      if (!isCurrent()) {
+        return false;
+      }
+
       await _storage.write(key: _tokensKey, value: jsonEncode(tokens.toJson()));
+      if (isCurrent()) {
+        return true;
+      }
+
+      await _restore(previousValue);
+      return false;
     } on PlatformException catch (error) {
       throw AuthException(
         'No se pudieron guardar las credenciales de forma segura: '
@@ -86,6 +100,13 @@ class SecureAuthTokenStore implements AuthTokenStore {
         'El almacenamiento seguro no está disponible en este dispositivo.',
       );
     }
+  }
+
+  Future<void> _restore(String? previousValue) {
+    if (previousValue == null) {
+      return _storage.delete(key: _tokensKey);
+    }
+    return _storage.write(key: _tokensKey, value: previousValue);
   }
 }
 
@@ -136,8 +157,11 @@ class AuthRepository {
         return false;
       }
 
-      await _tokenStore.save(tokens);
-      return loginAttempt == _loginAttempt;
+      final saved = await _tokenStore.saveIfCurrent(
+        tokens,
+        () => loginAttempt == _loginAttempt,
+      );
+      return saved && loginAttempt == _loginAttempt;
     } finally {
       completedWrite.complete();
     }

@@ -226,14 +226,73 @@ void main() {
       expect(store.savedTokens?.accessToken, 'new-access-token');
     },
   );
+
+  test(
+    'does not persist an in-flight write after a newer login fails',
+    () async {
+      final store = _ControlledAuthTokenStore();
+      final existingTokens = AuthTokens(
+        accessToken: 'existing-access-token',
+        refreshToken: 'existing-refresh-token',
+        expiresAt: DateTime.utc(2026, 11, 23, 20, 30),
+      );
+      store.savedTokens = existingTokens;
+      repository = AuthRepository(client, store);
+      final firstResponse = Completer<ResponseBody>();
+      final secondResponse = Completer<ResponseBody>();
+      final firstRequestStarted = Completer<void>();
+      final secondRequestStarted = Completer<void>();
+      var requestCount = 0;
+      adapter.responseHandler = (_) {
+        requestCount++;
+        if (requestCount == 1) {
+          firstRequestStarted.complete();
+          return firstResponse.future;
+        }
+
+        secondRequestStarted.complete();
+        return secondResponse.future;
+      };
+
+      final firstLogin = repository.login(
+        email: 'first@example.test',
+        password: 'secret',
+      );
+      await firstRequestStarted.future;
+      firstResponse.complete(_tokenResponse('old-access-token'));
+      await store.firstSaveStarted.future;
+
+      final secondLogin = repository.login(
+        email: 'second@example.test',
+        password: 'wrong',
+      );
+      await secondRequestStarted.future;
+      secondResponse.complete(_errorResponse(401));
+      await expectLater(secondLogin, throwsA(isA<AuthException>()));
+
+      expect(store.pendingWrites, hasLength(1));
+      store.pendingWrites[0].complete();
+
+      expect(await firstLogin, isNull);
+      expect(store.savedTokens, existingTokens);
+    },
+  );
 }
 
 class _MemoryAuthTokenStore implements AuthTokenStore {
   AuthTokens? savedTokens;
 
   @override
-  Future<void> save(AuthTokens tokens) async {
+  Future<bool> saveIfCurrent(
+    AuthTokens tokens,
+    bool Function() isCurrent,
+  ) async {
+    if (!isCurrent()) {
+      return false;
+    }
+
     savedTokens = tokens;
+    return isCurrent();
   }
 }
 
@@ -244,7 +303,14 @@ class _ControlledAuthTokenStore implements AuthTokenStore {
   AuthTokens? savedTokens;
 
   @override
-  Future<void> save(AuthTokens tokens) {
+  Future<bool> saveIfCurrent(
+    AuthTokens tokens,
+    bool Function() isCurrent,
+  ) async {
+    if (!isCurrent()) {
+      return false;
+    }
+
     final write = Completer<void>();
     final writeIndex = pendingWrites.length;
     pendingWrites.add(write);
@@ -255,9 +321,14 @@ class _ControlledAuthTokenStore implements AuthTokenStore {
       secondSaveStarted.complete();
     }
 
-    return write.future.then((_) {
-      savedTokens = tokens;
-    });
+    final previousTokens = savedTokens;
+    await write.future;
+    savedTokens = tokens;
+    if (!isCurrent()) {
+      savedTokens = previousTokens;
+      return false;
+    }
+    return true;
   }
 }
 
@@ -300,6 +371,16 @@ ResponseBody _tokenResponse(String accessToken) {
       'expiresAt': '2026-11-23T20:30:00Z',
     }),
     200,
+    headers: {
+      Headers.contentTypeHeader: [Headers.jsonContentType],
+    },
+  );
+}
+
+ResponseBody _errorResponse(int statusCode) {
+  return ResponseBody.fromString(
+    jsonEncode({'message': 'Correo o contraseña incorrectos.'}),
+    statusCode,
     headers: {
       Headers.contentTypeHeader: [Headers.jsonContentType],
     },
