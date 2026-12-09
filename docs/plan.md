@@ -127,7 +127,7 @@ Escanear → buscar en SQLite por Barcode → si no existe, ofrecer crear produc
 - Stock: ajustar con deltas de ventas en servidor, no sobrescribir.
 
 ## 8. API (contrato inicial)
-- `POST /auth/login`, `POST /auth/refresh`
+- `POST /auth/login`, `POST /auth/refresh`, `GET /auth/session` (comercio autenticado)
 - `GET/POST/PUT/DELETE /products`
 - `POST /sales`, `GET /sales?from&to`, `POST /sales/{id}/void` (solo Admin, repone stock)
 - `GET /cash-close?day`

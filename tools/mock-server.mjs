@@ -2,6 +2,7 @@ import { createServer } from 'node:http';
 
 const host = process.env.MOCK_HOST ?? '127.0.0.1';
 const port = Number(process.env.MOCK_PORT ?? 4010);
+const tenantId = 'c3e6620a-7fd0-43eb-9fc9-a6de068304d9';
 const productId = 'b176f70d-b1f8-4f01-b99b-5b2677c67952';
 const saleId = 'f81d7795-31f8-44fa-9f54-1f2e31a42d07';
 const now = new Date().toISOString();
@@ -60,6 +61,15 @@ const server = createServer((request, response) => {
       refreshToken: 'mock-refresh-token',
       expiresAt: new Date(Date.now() + 15 * 60_000).toISOString(),
     });
+    return;
+  }
+
+  if (method === 'GET' && url.pathname === '/auth/session') {
+    if (request.headers.authorization !== 'Bearer mock-access-token') {
+      respond(response, 401, { code: 'unauthorized', message: 'No autorizado.' });
+      return;
+    }
+    respond(response, 200, { tenantId });
     return;
   }
 
