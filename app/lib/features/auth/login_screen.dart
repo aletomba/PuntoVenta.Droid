@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../core/providers.dart';
 import '../../data/auth/auth_repository.dart';
 
 class LoginScreen extends ConsumerStatefulWidget {
@@ -40,6 +41,16 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
       if (!mounted || tokens == null) {
         return;
       }
+
+      final tenantId = tokens.tenantId;
+      if (tenantId == null) {
+        throw const AuthException(
+          'La sesión no tiene un comercio verificado. Inicia sesión nuevamente.',
+        );
+      }
+      ref
+          .read(activeTenantIdProvider.notifier)
+          .activateVerifiedTenant(tenantId);
 
       final messenger = ScaffoldMessenger.of(context);
       context.go('/');

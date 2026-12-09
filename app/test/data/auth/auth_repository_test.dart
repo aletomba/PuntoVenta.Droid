@@ -37,7 +37,8 @@ void main() {
     );
 
     expect(tokens, isNotNull);
-    final request = adapter.requestOptions!;
+    final request = adapter.requests.first;
+    final sessionRequest = adapter.requests.last;
     final requestData = request.data;
     final credentials = requestData is String
         ? jsonDecode(requestData)
@@ -48,6 +49,10 @@ void main() {
     expect(tokens?.accessToken, 'access-token');
     expect(tokens?.refreshToken, 'refresh-token');
     expect(tokens?.expiresAt.isUtc, isTrue);
+    expect(tokens?.tenantId, _tenantId);
+    expect(sessionRequest.method, 'GET');
+    expect(sessionRequest.path, '/auth/session');
+    expect(sessionRequest.headers['Authorization'], 'Bearer access-token');
     expect(tokenStore.savedTokens, tokens);
   });
 
@@ -83,6 +88,45 @@ void main() {
     );
     expect(tokenStore.savedTokens, isNull);
   });
+
+  test('rejects a session without a valid tenant identity', () async {
+    adapter.responseData = {
+      'accessToken': 'access-token',
+      'refreshToken': 'refresh-token',
+      'expiresAt': '2026-11-23T20:30:00Z',
+    };
+    adapter.sessionResponseData = {'tenantId': 'not-a-guid'};
+
+    await expectLater(
+      repository.login(email: 'user@example.test', password: 'secret'),
+      throwsA(isA<AuthException>()),
+    );
+
+    expect(tokenStore.savedTokens, isNull);
+  });
+
+  test(
+    'does not save tokens if the tenant database cannot be prepared',
+    () async {
+      repository = AuthRepository(
+        client,
+        tokenStore,
+        prepareTenant: (_) async => throw StateError('database unavailable'),
+      );
+      adapter.responseData = {
+        'accessToken': 'access-token',
+        'refreshToken': 'refresh-token',
+        'expiresAt': '2026-11-23T20:30:00Z',
+      };
+
+      await expectLater(
+        repository.login(email: 'user@example.test', password: 'secret'),
+        throwsA(isA<AuthException>()),
+      );
+
+      expect(tokenStore.savedTokens, isNull);
+    },
+  );
 
   test(
     'does not overwrite a newer session when login responses arrive out of order',
@@ -655,7 +699,10 @@ class _MemoryAuthTokenStorage implements AuthTokenStorage {
 class _LoginAdapter implements HttpClientAdapter {
   int statusCode = 200;
   Object? responseData;
+  Object? sessionResponseData = {'tenantId': _tenantId};
+  int sessionStatusCode = 200;
   RequestOptions? requestOptions;
+  final requests = <RequestOptions>[];
   Future<ResponseBody> Function(RequestOptions options)? responseHandler;
 
   @override
@@ -665,6 +712,17 @@ class _LoginAdapter implements HttpClientAdapter {
     Future<void>? cancelFuture,
   ) async {
     requestOptions = options;
+    requests.add(options);
+    if (options.path == '/auth/session') {
+      return ResponseBody.fromString(
+        jsonEncode(sessionResponseData),
+        sessionStatusCode,
+        headers: {
+          Headers.contentTypeHeader: [Headers.jsonContentType],
+        },
+      );
+    }
+
     final handler = responseHandler;
     if (handler != null) {
       return handler(options);
@@ -682,6 +740,8 @@ class _LoginAdapter implements HttpClientAdapter {
   @override
   void close({bool force = false}) {}
 }
+
+const _tenantId = 'c3e6620a-7fd0-43eb-9fc9-a6de068304d9';
 
 AuthTokens _tokens(String accessToken) => AuthTokens(
   accessToken: accessToken,

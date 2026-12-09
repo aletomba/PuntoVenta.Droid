@@ -1,6 +1,8 @@
 import 'package:drift/drift.dart';
 import 'package:drift_flutter/drift_flutter.dart';
 
+import '../../core/tenant_id.dart';
+
 part 'app_database.g.dart';
 
 class LocalSettings extends Table {
@@ -55,6 +57,11 @@ class SaleItems extends Table {
 @DriftDatabase(tables: [LocalSettings, Products, Sales, SaleItems])
 class AppDatabase extends _$AppDatabase {
   AppDatabase() : super(driftDatabase(name: 'puntoventa'));
+
+  AppDatabase.forTenant(String tenantId)
+    : super(
+        driftDatabase(name: 'puntoventa_tenant_${normalizeTenantId(tenantId)}'),
+      );
 
   AppDatabase.forTesting(super.executor);
 

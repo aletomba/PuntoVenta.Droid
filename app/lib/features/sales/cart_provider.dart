@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 
+import '../../core/providers.dart';
 import '../../data/local/app_database.dart';
 
 class CartItem {
@@ -49,7 +50,10 @@ class CartNotifier extends Notifier<CartState> {
   final _uuid = const Uuid();
 
   @override
-  CartState build() => const CartState();
+  CartState build() {
+    ref.watch(activeTenantIdProvider);
+    return const CartState();
+  }
 
   bool addProduct(Product product) {
     final index = state.items.indexWhere(
