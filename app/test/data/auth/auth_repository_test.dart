@@ -1,8 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:punto_venta/data/auth/auth_repository.dart';
 
@@ -277,10 +277,77 @@ void main() {
       expect(store.savedTokens, existingTokens);
     },
   );
+
+  test(
+    'keeps the previous tokens when a newer login supersedes a staged write',
+    () async {
+      final storage = _MemoryAuthTokenStorage();
+      storage.values['auth.tokens'] = jsonEncode(
+        _tokens('existing-token').toJson(),
+      );
+      final writeStarted = Completer<void>();
+      final finishWrite = Completer<void>();
+      storage.beforeWrite = (key, _) async {
+        if (key == 'auth.tokens.a') {
+          writeStarted.complete();
+          await finishWrite.future;
+        }
+      };
+      final store = SecureAuthTokenStore(storage);
+      var isCurrent = true;
+
+      final save = store.saveIfCurrent(_tokens('stale-token'), () => isCurrent);
+      await writeStarted.future;
+      isCurrent = false;
+      finishWrite.complete();
+
+      expect(await save, isFalse);
+      final loaded = await SecureAuthTokenStore(storage).load();
+      expect(loaded?.accessToken, 'existing-token');
+    },
+  );
+
+  test(
+    'loads the previous tokens if committing a staged write fails',
+    () async {
+      final storage = _MemoryAuthTokenStorage();
+      storage.values['auth.tokens'] = jsonEncode(
+        _tokens('existing-token').toJson(),
+      );
+      storage.beforeWrite = (key, value) async {
+        if (key == 'auth.tokens.transaction' &&
+            (jsonDecode(value) as Map<String, dynamic>)['committed'] == true) {
+          throw PlatformException(code: 'write_failed');
+        }
+      };
+      final store = SecureAuthTokenStore(storage);
+
+      await expectLater(
+        store.saveIfCurrent(_tokens('new-token'), () => true),
+        throwsA(isA<AuthException>()),
+      );
+
+      final loaded = await SecureAuthTokenStore(storage).load();
+      expect(loaded?.accessToken, 'existing-token');
+    },
+  );
+
+  test('loads committed tokens from the secure token store', () async {
+    final storage = _MemoryAuthTokenStorage();
+    final store = SecureAuthTokenStore(storage);
+
+    expect(await store.saveIfCurrent(_tokens('new-token'), () => true), isTrue);
+    final loaded = await SecureAuthTokenStore(storage).load();
+
+    expect(loaded?.accessToken, 'new-token');
+  });
 }
 
 class _MemoryAuthTokenStore implements AuthTokenStore {
   AuthTokens? savedTokens;
+
+  @override
+  Future<AuthTokens?> load() async => savedTokens;
 
   @override
   Future<bool> saveIfCurrent(
@@ -301,6 +368,9 @@ class _ControlledAuthTokenStore implements AuthTokenStore {
   final secondSaveStarted = Completer<void>();
   final pendingWrites = <Completer<void>>[];
   AuthTokens? savedTokens;
+
+  @override
+  Future<AuthTokens?> load() async => savedTokens;
 
   @override
   Future<bool> saveIfCurrent(
@@ -329,6 +399,20 @@ class _ControlledAuthTokenStore implements AuthTokenStore {
       return false;
     }
     return true;
+  }
+}
+
+class _MemoryAuthTokenStorage implements AuthTokenStorage {
+  final values = <String, String>{};
+  Future<void> Function(String key, String value)? beforeWrite;
+
+  @override
+  Future<String?> read(String key) async => values[key];
+
+  @override
+  Future<void> write(String key, String value) async {
+    await beforeWrite?.call(key, value);
+    values[key] = value;
   }
 }
 
@@ -362,6 +446,12 @@ class _LoginAdapter implements HttpClientAdapter {
   @override
   void close({bool force = false}) {}
 }
+
+AuthTokens _tokens(String accessToken) => AuthTokens(
+  accessToken: accessToken,
+  refreshToken: '$accessToken-refresh',
+  expiresAt: DateTime.utc(2026, 11, 23, 20, 30),
+);
 
 ResponseBody _tokenResponse(String accessToken) {
   return ResponseBody.fromString(

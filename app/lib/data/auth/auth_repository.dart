@@ -62,15 +62,65 @@ class AuthTokens {
 }
 
 abstract interface class AuthTokenStore {
+  Future<AuthTokens?> load();
   Future<bool> saveIfCurrent(AuthTokens tokens, bool Function() isCurrent);
+}
+
+abstract interface class AuthTokenStorage {
+  Future<String?> read(String key);
+  Future<void> write(String key, String value);
+}
+
+class FlutterSecureAuthTokenStorage implements AuthTokenStorage {
+  FlutterSecureAuthTokenStorage(this._storage);
+
+  final FlutterSecureStorage _storage;
+
+  @override
+  Future<String?> read(String key) => _storage.read(key: key);
+
+  @override
+  Future<void> write(String key, String value) =>
+      _storage.write(key: key, value: value);
 }
 
 class SecureAuthTokenStore implements AuthTokenStore {
   SecureAuthTokenStore(this._storage);
 
   static const _tokensKey = 'auth.tokens';
+  static const _activeKey = 'auth.tokens.active';
+  static const _transactionKey = 'auth.tokens.transaction';
+  static const _slotAKey = 'auth.tokens.a';
+  static const _slotBKey = 'auth.tokens.b';
 
-  final FlutterSecureStorage _storage;
+  final AuthTokenStorage _storage;
+
+  @override
+  Future<AuthTokens?> load() async {
+    try {
+      final selector = await _activeSelector();
+      final key = _keyForSelector(selector);
+      final value = await _storage.read(key);
+      if (value == null) {
+        return null;
+      }
+
+      return AuthTokens.fromJson(jsonDecode(value));
+    } on PlatformException catch (error) {
+      throw AuthException(
+        'No se pudieron leer las credenciales guardadas: '
+        '${error.message ?? error.code}',
+      );
+    } on MissingPluginException {
+      throw const AuthException(
+        'El almacenamiento seguro no está disponible en este dispositivo.',
+      );
+    } on FormatException {
+      throw const AuthException(
+        'Las credenciales guardadas no tienen un formato válido.',
+      );
+    }
+  }
 
   @override
   Future<bool> saveIfCurrent(
@@ -78,18 +128,36 @@ class SecureAuthTokenStore implements AuthTokenStore {
     bool Function() isCurrent,
   ) async {
     try {
-      final previousValue = await _storage.read(key: _tokensKey);
       if (!isCurrent()) {
         return false;
       }
 
-      await _storage.write(key: _tokensKey, value: jsonEncode(tokens.toJson()));
-      if (isCurrent()) {
-        return true;
+      final previousSelector = await _activeSelector();
+      final nextSelector = previousSelector == 'a' ? 'b' : 'a';
+      await _writeTransaction(
+        previousSelector: previousSelector,
+        nextSelector: nextSelector,
+        committed: false,
+      );
+      await _storage.write(
+        _keyForSelector(nextSelector),
+        jsonEncode(tokens.toJson()),
+      );
+      if (!isCurrent()) {
+        return false;
       }
 
-      await _restore(previousValue);
-      return false;
+      await _storage.write(_activeKey, nextSelector);
+      if (!isCurrent()) {
+        return false;
+      }
+
+      await _writeTransaction(
+        previousSelector: previousSelector,
+        nextSelector: nextSelector,
+        committed: true,
+      );
+      return isCurrent();
     } on PlatformException catch (error) {
       throw AuthException(
         'No se pudieron guardar las credenciales de forma segura: '
@@ -99,14 +167,66 @@ class SecureAuthTokenStore implements AuthTokenStore {
       throw const AuthException(
         'El almacenamiento seguro no está disponible en este dispositivo.',
       );
+    } on FormatException {
+      throw const AuthException(
+        'El estado de las credenciales guardadas no es válido.',
+      );
     }
   }
 
-  Future<void> _restore(String? previousValue) {
-    if (previousValue == null) {
-      return _storage.delete(key: _tokensKey);
+  Future<String?> _activeSelector() async {
+    final transactionValue = await _storage.read(_transactionKey);
+    if (transactionValue != null) {
+      final transaction = jsonDecode(transactionValue);
+      if (transaction is! Map<String, dynamic> ||
+          transaction['committed'] is! bool ||
+          (transaction['previous'] != null &&
+              transaction['previous'] != 'a' &&
+              transaction['previous'] != 'b') ||
+          (transaction['next'] != 'a' && transaction['next'] != 'b')) {
+        throw const AuthException(
+          'El estado de las credenciales guardadas no es válido.',
+        );
+      }
+      return transaction['committed'] as bool
+          ? transaction['next'] as String
+          : transaction['previous'] as String?;
     }
-    return _storage.write(key: _tokensKey, value: previousValue);
+
+    final selector = await _storage.read(_activeKey);
+    if (selector == null) {
+      return null;
+    }
+    if (selector != 'a' && selector != 'b') {
+      throw const AuthException(
+        'El estado de las credenciales guardadas no es válido.',
+      );
+    }
+    return selector;
+  }
+
+  String _keyForSelector(String? selector) => switch (selector) {
+    'a' => _slotAKey,
+    'b' => _slotBKey,
+    null => _tokensKey,
+    _ => throw const AuthException(
+      'El estado de las credenciales guardadas no es válido.',
+    ),
+  };
+
+  Future<void> _writeTransaction({
+    required String? previousSelector,
+    required String nextSelector,
+    required bool committed,
+  }) {
+    return _storage.write(
+      _transactionKey,
+      jsonEncode({
+        'previous': previousSelector,
+        'next': nextSelector,
+        'committed': committed,
+      }),
+    );
   }
 }
 
@@ -193,6 +313,8 @@ class AuthRepository {
 final authRepositoryProvider = Provider<AuthRepository>((ref) {
   return AuthRepository(
     ref.watch(apiClientProvider),
-    SecureAuthTokenStore(ref.watch(secureStorageProvider)),
+    SecureAuthTokenStore(
+      FlutterSecureAuthTokenStorage(ref.watch(secureStorageProvider)),
+    ),
   );
 });
