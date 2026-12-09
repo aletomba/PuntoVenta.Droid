@@ -1,6 +1,6 @@
 # Autenticación (API)
 
-Implementa `POST /auth/login` y `POST /auth/refresh` según `docs/openapi.yaml`.
+Implementa `POST /auth/login`, `POST /auth/refresh` y `GET /auth/session` según `docs/openapi.yaml`.
 
 ## Configuración
 
@@ -16,6 +16,7 @@ Implementa `POST /auth/login` y `POST /auth/refresh` según `docs/openapi.yaml`.
 
 - Roles: `Admin` y `Cajero`. Políticas `AdminOnly` y `AdminOrCajero` en `AuthPolicies`.
 - El JWT lleva `sub`, `email`, `tenant_id` y `role`. El tenant de cada operación se toma siempre del claim `tenant_id` (`ClaimsPrincipal.GetTenantId()`).
+- `GET /auth/session` requiere un access token válido y devuelve `{ "tenantId": "..." }`. Si el token o el identificador de comercio es inválido, devuelve `401` con código `unauthorized`.
 - El email es único globalmente (el login no recibe tenant).
 - Contraseñas con PBKDF2-HMAC-SHA256 (600 000 iteraciones, sal aleatoria).
 - Refresh tokens: aleatorios de 48 bytes, se guardan solo como SHA-256 y se rotan en cada uso. Reutilizar un token ya rotado revoca todas las sesiones del usuario.

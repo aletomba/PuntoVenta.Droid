@@ -31,4 +31,6 @@ public sealed record RefreshRequest([Required] string? RefreshToken);
 
 public sealed record TokenResponse(string AccessToken, string RefreshToken, DateTime ExpiresAt);
 
+public sealed record AuthSession(Guid TenantId);
+
 public sealed record ApiError(string Code, string Message);
