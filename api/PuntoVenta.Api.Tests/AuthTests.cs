@@ -2,7 +2,13 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
+using System.IdentityModel.Tokens.Jwt;
+using System.Security.Claims;
+using System.Text;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
+using Microsoft.IdentityModel.Tokens;
 using PuntoVenta.Api.Auth;
 using PuntoVenta.Api.Data;
 
@@ -34,6 +40,62 @@ public sealed class AuthTests : IClassFixture<ApiFactory>
         var req = new HttpRequestMessage(HttpMethod.Get, url);
         req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         return req;
+    }
+
+    private string SignedTokenWithTenant(string? tenantId)
+    {
+        var options = _factory.Services.GetRequiredService<IOptions<JwtOptions>>().Value;
+        var claims = tenantId is null ? [] : new[] { new Claim(AuthClaims.TenantId, tenantId) };
+        var token = new JwtSecurityToken(
+            issuer: options.Issuer,
+            audience: options.Audience,
+            claims: claims,
+            expires: _factory.Clock.GetUtcNow().UtcDateTime.AddMinutes(5),
+            signingCredentials: new SigningCredentials(
+                new SymmetricSecurityKey(Encoding.UTF8.GetBytes(options.SigningKey)),
+                SecurityAlgorithms.HmacSha256));
+        return new JwtSecurityTokenHandler().WriteToken(token);
+    }
+
+    [Fact]
+    public async Task Session_devuelve_el_tenant_del_token_para_ambos_roles()
+    {
+        var tenantA = Guid.NewGuid();
+        var tenantB = Guid.NewGuid();
+        var admin = NewEmail();
+        var cajero = NewEmail();
+        await _factory.SeedUserAsync(tenantA, admin, "Secreta123!", Roles.Admin);
+        await _factory.SeedUserAsync(tenantB, cajero, "Secreta123!", Roles.Cajero);
+        var adminToken = await _factory.LoginOkAsync(_client, admin, "Secreta123!");
+        var cajeroToken = await _factory.LoginOkAsync(_client, cajero, "Secreta123!");
+
+        var responseA = await _client.SendAsync(Get($"/auth/session?tenantId={tenantB}", adminToken.AccessToken));
+        var responseB = await _client.SendAsync(Get("/auth/session", cajeroToken.AccessToken));
+        Assert.Equal(HttpStatusCode.OK, responseA.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, responseB.StatusCode);
+        var jsonA = await responseA.Content.ReadFromJsonAsync<JsonElement>();
+        var jsonB = await responseB.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(tenantA, jsonA.GetProperty("tenantId").GetGuid());
+        Assert.Equal(tenantB, jsonB.GetProperty("tenantId").GetGuid());
+        Assert.Single(jsonA.EnumerateObject());
+    }
+
+    [Fact]
+    public async Task Session_rechaza_tokens_ausentes_invalidos_expirados_o_sin_tenant_valido()
+    {
+        await AssertError(await _client.GetAsync("/auth/session"), HttpStatusCode.Unauthorized, "unauthorized");
+        await AssertError(await _client.SendAsync(Get("/auth/session", "basura")), HttpStatusCode.Unauthorized, "unauthorized");
+
+        foreach (var tenant in new string?[] { null, "no-es-guid", Guid.Empty.ToString() })
+        {
+            await AssertError(await _client.SendAsync(Get("/auth/session", SignedTokenWithTenant(tenant))),
+                HttpStatusCode.Unauthorized, "unauthorized");
+        }
+
+        var expiredToken = SignedTokenWithTenant(Guid.NewGuid().ToString());
+        _factory.Clock.Advance(TimeSpan.FromMinutes(6));
+        await AssertError(await _client.SendAsync(Get("/auth/session", expiredToken)),
+            HttpStatusCode.Unauthorized, "unauthorized");
     }
 
     [Fact]
