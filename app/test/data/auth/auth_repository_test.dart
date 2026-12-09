@@ -401,6 +401,57 @@ void main() {
     },
   );
 
+  test(
+    'recovers previous tokens if invalidation registration is interrupted',
+    () async {
+      final storage = _MemoryAuthTokenStorage();
+      storage.values['auth.tokens'] = jsonEncode(
+        _tokens('existing-token').toJson(),
+      );
+      final store = SecureAuthTokenStore(storage);
+      final firstAttemptId = await store.beginAttempt();
+      final commitStarted = Completer<void>();
+      final finishCommit = Completer<void>();
+      var isFirstAttemptCurrent = true;
+      storage.beforeWrite = (key, value) async {
+        if (key == 'auth.tokens.transaction' &&
+            (jsonDecode(value) as Map<String, dynamic>)['committed'] == true) {
+          commitStarted.complete();
+          await finishCommit.future;
+        }
+      };
+
+      final firstSave = store.saveIfCurrent(
+        _tokens('stale-token'),
+        firstAttemptId,
+        () => isFirstAttemptCurrent,
+      );
+      await commitStarted.future;
+
+      storage.afterWrite = (key, _) async {
+        if (key == 'auth.tokens.attempt_state') {
+          throw PlatformException(code: 'interrupted_after_write');
+        }
+      };
+      expect(await store.beginAttempt(), 2);
+      isFirstAttemptCurrent = false;
+      finishCommit.complete();
+
+      expect(await firstSave, isFalse);
+      final attemptState =
+          jsonDecode(storage.values['auth.tokens.attempt_state']!)
+              as Map<String, dynamic>;
+      expect(attemptState['invalidatedAttempts'], [firstAttemptId]);
+      final transaction =
+          jsonDecode(storage.values['auth.tokens.transaction']!)
+              as Map<String, dynamic>;
+      expect(transaction['committed'], isTrue);
+
+      final loaded = await SecureAuthTokenStore(storage).load();
+      expect(loaded?.accessToken, 'existing-token');
+    },
+  );
+
   test('loads committed tokens from the secure token store', () async {
     final storage = _MemoryAuthTokenStorage();
     final store = SecureAuthTokenStore(storage);
@@ -488,6 +539,7 @@ class _ControlledAuthTokenStore implements AuthTokenStore {
 class _MemoryAuthTokenStorage implements AuthTokenStorage {
   final values = <String, String>{};
   Future<void> Function(String key, String value)? beforeWrite;
+  Future<void> Function(String key, String value)? afterWrite;
 
   @override
   Future<String?> read(String key) async => values[key];
@@ -496,6 +548,7 @@ class _MemoryAuthTokenStorage implements AuthTokenStorage {
   Future<void> write(String key, String value) async {
     await beforeWrite?.call(key, value);
     values[key] = value;
+    await afterWrite?.call(key, value);
   }
 }
 
