@@ -98,6 +98,7 @@ class SecureAuthTokenStore implements AuthTokenStore {
   static const _slotAKey = 'auth.tokens.a';
   static const _slotBKey = 'auth.tokens.b';
   static const _attemptStateKey = 'auth.tokens.attempt_state';
+  static const _invalidationJournalKey = 'auth.tokens.invalidation_journal';
 
   final AuthTokenStorage _storage;
   int? _inFlightAttemptId;
@@ -118,6 +119,16 @@ class SecureAuthTokenStore implements AuthTokenStore {
       final invalidatedAttempts = {...attemptState.invalidatedAttempts};
       if (inFlightAttemptId != null) {
         invalidatedAttempts.add(inFlightAttemptId);
+        final invalidationJournal = await _readInvalidationJournal();
+        invalidationJournal.add(inFlightAttemptId);
+        try {
+          await _writeInvalidationJournal(invalidationJournal);
+        } on PlatformException {
+          final persistedJournal = await _readInvalidationJournal();
+          if (!persistedJournal.contains(inFlightAttemptId)) {
+            rethrow;
+          }
+        }
       }
       try {
         await _writeAttemptState(
@@ -261,8 +272,10 @@ class SecureAuthTokenStore implements AuthTokenStore {
         );
       }
       final attemptState = await _readAttemptState();
+      final invalidationJournal = await _readInvalidationJournal();
       return transaction['committed'] as bool &&
-              !attemptState.invalidatedAttempts.contains(attemptId)
+              !attemptState.invalidatedAttempts.contains(attemptId) &&
+              !invalidationJournal.contains(attemptId)
           ? transaction['next'] as String
           : transaction['previous'] as String?;
     }
@@ -347,6 +360,26 @@ class SecureAuthTokenStore implements AuthTokenStore {
       }),
     );
   }
+
+  Future<Set<int>> _readInvalidationJournal() async {
+    final value = await _storage.read(_invalidationJournalKey);
+    if (value == null) {
+      return {};
+    }
+    final decoded = jsonDecode(value);
+    if (decoded is! List<Object?> ||
+        decoded.any((attemptId) => attemptId is! int || attemptId < 0)) {
+      throw const AuthException(
+        'El registro de invalidaciones de autenticación no es válido.',
+      );
+    }
+    return decoded.cast<int>().toSet();
+  }
+
+  Future<void> _writeInvalidationJournal(Set<int> attempts) {
+    final sortedAttempts = attempts.toList()..sort();
+    return _storage.write(_invalidationJournalKey, jsonEncode(sortedAttempts));
+  }
 }
 
 class _AuthAttemptState {
@@ -379,7 +412,8 @@ class AuthRepository {
     }
 
     final loginAttempt = ++_nextLoginAttempt;
-    final tokenAttemptId = await _registerAttempt(loginAttempt);
+    _currentLoginAttempt = loginAttempt;
+    final tokenAttemptId = await _registerAttempt();
     late final Response<Object?> response;
     try {
       response = await _client.post<Object?>(
@@ -402,7 +436,7 @@ class AuthRepository {
     return tokens;
   }
 
-  Future<int> _registerAttempt(int loginAttempt) async {
+  Future<int> _registerAttempt() async {
     final previousRegistration = _attemptRegistrationQueue;
     final completedRegistration = Completer<void>();
     _attemptRegistrationQueue = completedRegistration.future;
@@ -410,7 +444,6 @@ class AuthRepository {
     try {
       await previousRegistration;
       final tokenAttemptId = await _tokenStore.beginAttempt();
-      _currentLoginAttempt = loginAttempt;
       return tokenAttemptId;
     } finally {
       completedRegistration.complete();

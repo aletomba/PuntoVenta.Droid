@@ -452,6 +452,61 @@ void main() {
     },
   );
 
+  test(
+    'does not restore a prior login when the next attempt registration fails',
+    () async {
+      final storage = _MemoryAuthTokenStorage();
+      storage.values['auth.tokens'] = jsonEncode(
+        _tokens('existing-token').toJson(),
+      );
+      final commitStarted = Completer<void>();
+      final finishCommit = Completer<void>();
+      final firstResponse = Completer<ResponseBody>();
+      final firstRequestStarted = Completer<void>();
+      var requestCount = 0;
+      storage.beforeWrite = (key, value) async {
+        if (key == 'auth.tokens.transaction' &&
+            (jsonDecode(value) as Map<String, dynamic>)['committed'] == true) {
+          commitStarted.complete();
+          await finishCommit.future;
+        }
+        if (key == 'auth.tokens.attempt_state' &&
+            (jsonDecode(value) as Map<String, dynamic>)['lastAttemptId'] == 2) {
+          throw PlatformException(code: 'attempt_state_write_failed');
+        }
+      };
+      final store = SecureAuthTokenStore(storage);
+      repository = AuthRepository(client, store);
+      adapter.responseHandler = (_) {
+        requestCount++;
+        if (requestCount == 1) {
+          firstRequestStarted.complete();
+          return firstResponse.future;
+        }
+        throw StateError('The unregistered login must not reach the API.');
+      };
+
+      final firstLogin = repository.login(
+        email: 'first@example.test',
+        password: 'secret',
+      );
+      await firstRequestStarted.future;
+      firstResponse.complete(_tokenResponse('stale-token'));
+      await commitStarted.future;
+
+      await expectLater(
+        repository.login(email: 'second@example.test', password: 'wrong'),
+        throwsA(isA<AuthException>()),
+      );
+      expect(requestCount, 1);
+      finishCommit.complete();
+
+      expect(await firstLogin, isNull);
+      final loaded = await SecureAuthTokenStore(storage).load();
+      expect(loaded?.accessToken, 'existing-token');
+    },
+  );
+
   test('loads committed tokens from the secure token store', () async {
     final storage = _MemoryAuthTokenStorage();
     final store = SecureAuthTokenStore(storage);
