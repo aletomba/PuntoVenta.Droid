@@ -332,6 +332,64 @@ void main() {
     },
   );
 
+  test(
+    'keeps previous tokens when a newer login fails during transaction commit',
+    () async {
+      final storage = _MemoryAuthTokenStorage();
+      storage.values['auth.tokens'] = jsonEncode(
+        _tokens('existing-token').toJson(),
+      );
+      final commitStarted = Completer<void>();
+      final finishCommit = Completer<void>();
+      final firstResponse = Completer<ResponseBody>();
+      final secondResponse = Completer<ResponseBody>();
+      final firstRequestStarted = Completer<void>();
+      final secondRequestStarted = Completer<void>();
+      var requestCount = 0;
+      storage.beforeWrite = (key, value) async {
+        if (key == 'auth.tokens.transaction' &&
+            (jsonDecode(value) as Map<String, dynamic>)['committed'] == true) {
+          commitStarted.complete();
+          await finishCommit.future;
+        }
+      };
+      final store = SecureAuthTokenStore(storage);
+      repository = AuthRepository(client, store);
+      adapter.responseHandler = (_) {
+        requestCount++;
+        if (requestCount == 1) {
+          firstRequestStarted.complete();
+          return firstResponse.future;
+        }
+
+        secondRequestStarted.complete();
+        return secondResponse.future;
+      };
+
+      final firstLogin = repository.login(
+        email: 'first@example.test',
+        password: 'secret',
+      );
+      await firstRequestStarted.future;
+      firstResponse.complete(_tokenResponse('stale-token'));
+      await commitStarted.future;
+
+      final secondLogin = repository.login(
+        email: 'second@example.test',
+        password: 'wrong',
+      );
+      await secondRequestStarted.future;
+      secondResponse.complete(_errorResponse(401));
+      await expectLater(secondLogin, throwsA(isA<AuthException>()));
+
+      finishCommit.complete();
+
+      expect(await firstLogin, isNull);
+      final loaded = await store.load();
+      expect(loaded?.accessToken, 'existing-token');
+    },
+  );
+
   test('loads committed tokens from the secure token store', () async {
     final storage = _MemoryAuthTokenStorage();
     final store = SecureAuthTokenStore(storage);

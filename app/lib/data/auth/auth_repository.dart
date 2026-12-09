@@ -157,7 +157,15 @@ class SecureAuthTokenStore implements AuthTokenStore {
         nextSelector: nextSelector,
         committed: true,
       );
-      return isCurrent();
+      if (!isCurrent()) {
+        await _writeTransaction(
+          previousSelector: previousSelector,
+          nextSelector: nextSelector,
+          committed: false,
+        );
+        return false;
+      }
+      return true;
     } on PlatformException catch (error) {
       throw AuthException(
         'No se pudieron guardar las credenciales de forma segura: '
