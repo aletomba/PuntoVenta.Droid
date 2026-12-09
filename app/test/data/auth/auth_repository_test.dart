@@ -296,7 +296,12 @@ void main() {
       final store = SecureAuthTokenStore(storage);
       var isCurrent = true;
 
-      final save = store.saveIfCurrent(_tokens('stale-token'), () => isCurrent);
+      final attemptId = await store.beginAttempt();
+      final save = store.saveIfCurrent(
+        _tokens('stale-token'),
+        attemptId,
+        () => isCurrent,
+      );
       await writeStarted.future;
       isCurrent = false;
       finishWrite.complete();
@@ -321,9 +326,10 @@ void main() {
         }
       };
       final store = SecureAuthTokenStore(storage);
+      final attemptId = await store.beginAttempt();
 
       await expectLater(
-        store.saveIfCurrent(_tokens('new-token'), () => true),
+        store.saveIfCurrent(_tokens('new-token'), attemptId, () => true),
         throwsA(isA<AuthException>()),
       );
 
@@ -385,7 +391,12 @@ void main() {
       finishCommit.complete();
 
       expect(await firstLogin, isNull);
-      final loaded = await store.load();
+      final transaction =
+          jsonDecode(storage.values['auth.tokens.transaction']!)
+              as Map<String, dynamic>;
+      expect(transaction['committed'], isTrue);
+
+      final loaded = await SecureAuthTokenStore(storage).load();
       expect(loaded?.accessToken, 'existing-token');
     },
   );
@@ -393,8 +404,12 @@ void main() {
   test('loads committed tokens from the secure token store', () async {
     final storage = _MemoryAuthTokenStorage();
     final store = SecureAuthTokenStore(storage);
+    final attemptId = await store.beginAttempt();
 
-    expect(await store.saveIfCurrent(_tokens('new-token'), () => true), isTrue);
+    expect(
+      await store.saveIfCurrent(_tokens('new-token'), attemptId, () => true),
+      isTrue,
+    );
     final loaded = await SecureAuthTokenStore(storage).load();
 
     expect(loaded?.accessToken, 'new-token');
@@ -403,6 +418,10 @@ void main() {
 
 class _MemoryAuthTokenStore implements AuthTokenStore {
   AuthTokens? savedTokens;
+  var _attemptId = 0;
+
+  @override
+  Future<int> beginAttempt() async => ++_attemptId;
 
   @override
   Future<AuthTokens?> load() async => savedTokens;
@@ -410,6 +429,7 @@ class _MemoryAuthTokenStore implements AuthTokenStore {
   @override
   Future<bool> saveIfCurrent(
     AuthTokens tokens,
+    int attemptId,
     bool Function() isCurrent,
   ) async {
     if (!isCurrent()) {
@@ -426,6 +446,10 @@ class _ControlledAuthTokenStore implements AuthTokenStore {
   final secondSaveStarted = Completer<void>();
   final pendingWrites = <Completer<void>>[];
   AuthTokens? savedTokens;
+  var _attemptId = 0;
+
+  @override
+  Future<int> beginAttempt() async => ++_attemptId;
 
   @override
   Future<AuthTokens?> load() async => savedTokens;
@@ -433,6 +457,7 @@ class _ControlledAuthTokenStore implements AuthTokenStore {
   @override
   Future<bool> saveIfCurrent(
     AuthTokens tokens,
+    int attemptId,
     bool Function() isCurrent,
   ) async {
     if (!isCurrent()) {

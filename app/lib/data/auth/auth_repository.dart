@@ -62,8 +62,13 @@ class AuthTokens {
 }
 
 abstract interface class AuthTokenStore {
+  Future<int> beginAttempt();
   Future<AuthTokens?> load();
-  Future<bool> saveIfCurrent(AuthTokens tokens, bool Function() isCurrent);
+  Future<bool> saveIfCurrent(
+    AuthTokens tokens,
+    int attemptId,
+    bool Function() isCurrent,
+  );
 }
 
 abstract interface class AuthTokenStorage {
@@ -92,8 +97,62 @@ class SecureAuthTokenStore implements AuthTokenStore {
   static const _transactionKey = 'auth.tokens.transaction';
   static const _slotAKey = 'auth.tokens.a';
   static const _slotBKey = 'auth.tokens.b';
+  static const _attemptCounterKey = 'auth.tokens.attempt_counter';
+  static const _invalidatedAttemptsKey = 'auth.tokens.invalidated_attempts';
 
   final AuthTokenStorage _storage;
+  final Set<int> _locallyInvalidatedAttempts = {};
+  int? _inFlightAttemptId;
+  Future<void> _attemptRegistrationQueue = Future<void>.value();
+
+  @override
+  Future<int> beginAttempt() async {
+    final inFlightAttemptId = _inFlightAttemptId;
+    if (inFlightAttemptId != null) {
+      _locallyInvalidatedAttempts.add(inFlightAttemptId);
+    }
+
+    final previousRegistration = _attemptRegistrationQueue;
+    final completedRegistration = Completer<void>();
+    _attemptRegistrationQueue = completedRegistration.future;
+
+    try {
+      await previousRegistration;
+      final counterValue = await _storage.read(_attemptCounterKey);
+      final previousAttemptId = counterValue == null
+          ? 0
+          : int.tryParse(counterValue);
+      if (previousAttemptId == null || previousAttemptId < 0) {
+        throw const AuthException(
+          'El contador de intentos de autenticación no es válido.',
+        );
+      }
+
+      final attemptId = previousAttemptId + 1;
+      await _storage.write(_attemptCounterKey, '$attemptId');
+      if (inFlightAttemptId != null) {
+        final invalidatedAttempts = await _readInvalidatedAttempts();
+        invalidatedAttempts.add(inFlightAttemptId);
+        await _writeInvalidatedAttempts(invalidatedAttempts);
+      }
+      return attemptId;
+    } on PlatformException catch (error) {
+      throw AuthException(
+        'No se pudo registrar el intento de autenticación: '
+        '${error.message ?? error.code}',
+      );
+    } on MissingPluginException {
+      throw const AuthException(
+        'El almacenamiento seguro no está disponible en este dispositivo.',
+      );
+    } on FormatException {
+      throw const AuthException(
+        'El estado de los intentos de autenticación no es válido.',
+      );
+    } finally {
+      completedRegistration.complete();
+    }
+  }
 
   @override
   Future<AuthTokens?> load() async {
@@ -125,8 +184,12 @@ class SecureAuthTokenStore implements AuthTokenStore {
   @override
   Future<bool> saveIfCurrent(
     AuthTokens tokens,
+    int attemptId,
     bool Function() isCurrent,
   ) async {
+    if (isCurrent()) {
+      _inFlightAttemptId = attemptId;
+    }
     try {
       if (!isCurrent()) {
         return false;
@@ -137,6 +200,7 @@ class SecureAuthTokenStore implements AuthTokenStore {
       await _writeTransaction(
         previousSelector: previousSelector,
         nextSelector: nextSelector,
+        attemptId: attemptId,
         committed: false,
       );
       await _storage.write(
@@ -155,17 +219,10 @@ class SecureAuthTokenStore implements AuthTokenStore {
       await _writeTransaction(
         previousSelector: previousSelector,
         nextSelector: nextSelector,
+        attemptId: attemptId,
         committed: true,
       );
-      if (!isCurrent()) {
-        await _writeTransaction(
-          previousSelector: previousSelector,
-          nextSelector: nextSelector,
-          committed: false,
-        );
-        return false;
-      }
-      return true;
+      return isCurrent();
     } on PlatformException catch (error) {
       throw AuthException(
         'No se pudieron guardar las credenciales de forma segura: '
@@ -179,6 +236,10 @@ class SecureAuthTokenStore implements AuthTokenStore {
       throw const AuthException(
         'El estado de las credenciales guardadas no es válido.',
       );
+    } finally {
+      if (_inFlightAttemptId == attemptId) {
+        _inFlightAttemptId = null;
+      }
     }
   }
 
@@ -186,8 +247,13 @@ class SecureAuthTokenStore implements AuthTokenStore {
     final transactionValue = await _storage.read(_transactionKey);
     if (transactionValue != null) {
       final transaction = jsonDecode(transactionValue);
+      final attemptId = transaction is Map<String, dynamic>
+          ? transaction['attemptId'] ?? 0
+          : null;
       if (transaction is! Map<String, dynamic> ||
           transaction['committed'] is! bool ||
+          attemptId is! int ||
+          attemptId < 0 ||
           (transaction['previous'] != null &&
               transaction['previous'] != 'a' &&
               transaction['previous'] != 'b') ||
@@ -196,7 +262,10 @@ class SecureAuthTokenStore implements AuthTokenStore {
           'El estado de las credenciales guardadas no es válido.',
         );
       }
-      return transaction['committed'] as bool
+      final invalidatedAttempts = await _readInvalidatedAttempts();
+      invalidatedAttempts.addAll(_locallyInvalidatedAttempts);
+      return transaction['committed'] as bool &&
+              !invalidatedAttempts.contains(attemptId)
           ? transaction['next'] as String
           : transaction['previous'] as String?;
     }
@@ -225,6 +294,7 @@ class SecureAuthTokenStore implements AuthTokenStore {
   Future<void> _writeTransaction({
     required String? previousSelector,
     required String nextSelector,
+    required int attemptId,
     required bool committed,
   }) {
     return _storage.write(
@@ -232,9 +302,30 @@ class SecureAuthTokenStore implements AuthTokenStore {
       jsonEncode({
         'previous': previousSelector,
         'next': nextSelector,
+        'attemptId': attemptId,
         'committed': committed,
       }),
     );
+  }
+
+  Future<Set<int>> _readInvalidatedAttempts() async {
+    final value = await _storage.read(_invalidatedAttemptsKey);
+    if (value == null) {
+      return {};
+    }
+    final decoded = jsonDecode(value);
+    if (decoded is! List<Object?> ||
+        decoded.any((attemptId) => attemptId is! int || attemptId < 0)) {
+      throw const AuthException(
+        'El registro de intentos obsoletos no es válido.',
+      );
+    }
+    return decoded.cast<int>().toSet();
+  }
+
+  Future<void> _writeInvalidatedAttempts(Set<int> attempts) {
+    final sortedAttempts = attempts.toList()..sort();
+    return _storage.write(_invalidatedAttemptsKey, jsonEncode(sortedAttempts));
   }
 }
 
@@ -256,6 +347,7 @@ class AuthRepository {
     }
 
     final loginAttempt = ++_loginAttempt;
+    final tokenAttemptId = await _tokenStore.beginAttempt();
     late final Response<Object?> response;
     try {
       response = await _client.post<Object?>(
@@ -267,14 +359,22 @@ class AuthRepository {
     }
 
     final tokens = AuthTokens.fromJson(response.data);
-    final isCurrentAttempt = await _saveTokensIfCurrent(loginAttempt, tokens);
+    final isCurrentAttempt = await _saveTokensIfCurrent(
+      loginAttempt,
+      tokenAttemptId,
+      tokens,
+    );
     if (!isCurrentAttempt || loginAttempt != _loginAttempt) {
       return null;
     }
     return tokens;
   }
 
-  Future<bool> _saveTokensIfCurrent(int loginAttempt, AuthTokens tokens) async {
+  Future<bool> _saveTokensIfCurrent(
+    int loginAttempt,
+    int tokenAttemptId,
+    AuthTokens tokens,
+  ) async {
     final previousWrite = _tokenWriteQueue;
     final completedWrite = Completer<void>();
     _tokenWriteQueue = completedWrite.future;
@@ -287,6 +387,7 @@ class AuthRepository {
 
       final saved = await _tokenStore.saveIfCurrent(
         tokens,
+        tokenAttemptId,
         () => loginAttempt == _loginAttempt,
       );
       return saved && loginAttempt == _loginAttempt;
