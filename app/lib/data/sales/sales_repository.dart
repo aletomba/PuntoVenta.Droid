@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../core/providers.dart';
+import '../../core/tenant_operation_coordinator.dart';
 import '../../features/sales/cart_provider.dart';
 import '../local/app_database.dart';
 
@@ -16,7 +17,7 @@ class SaleValidationException implements Exception {
 }
 
 class SalesRepository {
-  SalesRepository(this._database);
+  SalesRepository(this._database, {this._tenantId, this._operationCoordinator});
 
   static const paymentMethods = {
     'cash',
@@ -27,9 +28,32 @@ class SalesRepository {
   };
 
   final AppDatabase _database;
+  final String? _tenantId;
+  final TenantOperationCoordinator? _operationCoordinator;
   final _uuid = const Uuid();
 
   Future<String> createSale({
+    required CartState cart,
+    required String paymentMethod,
+    String? userId,
+  }) {
+    final coordinator = _operationCoordinator;
+    final tenantId = _tenantId;
+    if (coordinator == null || tenantId == null) {
+      return _createSale(
+        cart: cart,
+        paymentMethod: paymentMethod,
+        userId: userId,
+      );
+    }
+    return coordinator.run(
+      tenantId,
+      () =>
+          _createSale(cart: cart, paymentMethod: paymentMethod, userId: userId),
+    );
+  }
+
+  Future<String> _createSale({
     required CartState cart,
     required String paymentMethod,
     String? userId,
@@ -136,5 +160,9 @@ class SalesRepository {
 }
 
 final salesRepositoryProvider = Provider<SalesRepository>((ref) {
-  return SalesRepository(ref.watch(appDatabaseProvider));
+  return SalesRepository(
+    ref.watch(appDatabaseProvider),
+    tenantId: ref.watch(activeTenantIdProvider),
+    operationCoordinator: ref.watch(tenantOperationCoordinatorProvider),
+  );
 });

@@ -27,21 +27,27 @@ class _ProductFormScreenState extends ConsumerState<ProductFormScreen> {
 
   Product? _existingProduct;
   bool _loading = false;
+  late final String _tenantId;
+  late final ProductsRepository _repository;
 
   @override
   void initState() {
     super.initState();
+    _tenantId = ref.read(activeTenantIdProvider)!;
+    _repository = ref.read(productsRepositoryProvider);
     if (widget.productId != null) {
       _loadProduct();
     }
   }
 
   Future<void> _loadProduct() async {
-    final db = ref.read(appDatabaseProvider);
+    final db = ref
+        .read(tenantDatabaseManagerProvider)
+        .databaseForTenant(_tenantId);
     final product = await (db.select(
       db.products,
     )..where((tbl) => tbl.id.equals(widget.productId!))).getSingleOrNull();
-    if (product != null && mounted) {
+    if (product != null && mounted && _isTenantActive) {
       setState(() {
         _existingProduct = product;
         _barcodeController.text = product.barcode ?? '';
@@ -62,26 +68,28 @@ class _ProductFormScreenState extends ConsumerState<ProductFormScreen> {
   }
 
   Future<void> _scanBarcode() async {
-    final code = await Navigator.of(context)
-        .push<String>(MaterialPageRoute(builder: (_) => const ScannerScreen()));
-    if (code != null && mounted) {
+    final code = await Navigator.of(
+      context,
+    ).push<String>(MaterialPageRoute(builder: (_) => const ScannerScreen()));
+    if (code != null && mounted && _isTenantActive) {
       _barcodeController.text = code;
     }
   }
+
+  bool get _isTenantActive => ref.read(activeTenantIdProvider) == _tenantId;
 
   int _parseStock(String text) {
     return int.tryParse(text.trim()) ?? 0;
   }
 
   Future<void> _save() async {
-    if (!_formKey.currentState!.validate()) {
+    if (!_isTenantActive || !_formKey.currentState!.validate()) {
       return;
     }
 
     setState(() => _loading = true);
     try {
-      final repo = ref.read(productsRepositoryProvider);
-      await repo.upsert(
+      await _repository.upsert(
         id: _existingProduct?.id,
         barcode: _barcodeController.text,
         name: _nameController.text,
@@ -100,7 +108,7 @@ class _ProductFormScreenState extends ConsumerState<ProductFormScreen> {
 
   Future<void> _delete() async {
     final product = _existingProduct;
-    if (product == null) {
+    if (product == null || !_isTenantActive) {
       return;
     }
 
@@ -122,14 +130,13 @@ class _ProductFormScreenState extends ConsumerState<ProductFormScreen> {
       ),
     );
 
-    if (confirm != true || !mounted) {
+    if (confirm != true || !mounted || !_isTenantActive) {
       return;
     }
 
     setState(() => _loading = true);
     try {
-      final repo = ref.read(productsRepositoryProvider);
-      await repo.softDelete(product.id);
+      await _repository.softDelete(product.id);
       if (mounted) {
         context.pop();
       }

@@ -9,9 +9,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:punto_venta/core/app.dart';
 import 'package:punto_venta/core/providers.dart';
+import 'package:punto_venta/core/tenant_operation_coordinator.dart';
 import 'package:punto_venta/data/auth/auth_repository.dart';
 import 'package:punto_venta/data/local/app_database.dart';
 import 'package:punto_venta/data/local/tenant_database_manager.dart';
+import 'package:punto_venta/features/auth/login_screen.dart';
+import 'package:punto_venta/features/products/product_form_screen.dart';
 
 void main() {
   testWidgets('shows the POS home screen', (tester) async {
@@ -66,13 +69,14 @@ void main() {
     expect(find.text('Sin productos. Agregá uno con el botón +'), findsNothing);
   });
 
-  testWidgets('activates the new tenant when login finishes after going back', (
+  testWidgets('waits for tenant A operations before activating B', (
     tester,
   ) async {
     final apiAdapter = _PendingLoginAdapter();
     final apiClient = Dio(BaseOptions(baseUrl: 'https://api.example.test'))
       ..httpClientAdapter = apiAdapter;
     final tokenStore = _MemoryAuthTokenStore(_tokens(_tenantA));
+    final operationCoordinator = TenantOperationCoordinator();
     final databaseManager = TenantDatabaseManager(
       databaseFactory: (_) => AppDatabase.forTesting(NativeDatabase.memory()),
     );
@@ -81,11 +85,14 @@ void main() {
         apiClientProvider.overrideWithValue(apiClient),
         authTokenStoreProvider.overrideWithValue(tokenStore),
         tenantDatabaseManagerProvider.overrideWithValue(databaseManager),
+        tenantOperationCoordinatorProvider.overrideWithValue(
+          operationCoordinator,
+        ),
         tenantBootstrapProvider.overrideWith((ref) async {}),
       ],
     );
     final databaseA = await databaseManager.openTenant(_tenantA);
-    container
+    await container
         .read(activeTenantIdProvider.notifier)
         .activateVerifiedTenant(_tenantA);
     final activatedTenant = Completer<void>();
@@ -113,13 +120,46 @@ void main() {
     await tester.pumpAndSettle();
     expect(container.read(activeTenantIdProvider), _tenantA);
 
-    await tester.tap(find.byTooltip('Cambiar comercio'));
+    container.read(routerProvider).go('/products/new');
     await tester.pumpAndSettle();
+    expect(find.byType(ProductFormScreen), findsOneWidget);
     await tester.enterText(
-      find.byType(TextFormField).at(0),
-      'user@example.test',
+      find
+          .descendant(
+            of: find.byType(ProductFormScreen),
+            matching: find.byType(TextFormField),
+          )
+          .at(1),
+      'Draft from A',
     );
-    await tester.enterText(find.byType(TextFormField).at(1), 'password');
+
+    final operationStarted = Completer<void>();
+    final finishOperation = Completer<void>();
+    final operationFinished = Completer<void>();
+    final pendingAOperation = operationCoordinator.run(_tenantA, () async {
+      operationStarted.complete();
+      await finishOperation.future;
+      await databaseA
+          .into(databaseA.products)
+          .insert(
+            ProductsCompanion.insert(
+              id: 'pending-a-operation',
+              name: 'Operation from A',
+              updatedAt: DateTime.utc(2026, 12, 9),
+            ),
+          );
+      operationFinished.complete();
+    });
+    await operationStarted.future;
+
+    container.read(routerProvider).push('/login');
+    await tester.pumpAndSettle();
+    final loginFields = find.descendant(
+      of: find.byType(LoginScreen),
+      matching: find.byType(TextFormField),
+    );
+    await tester.enterText(loginFields.at(0), 'user@example.test');
+    await tester.enterText(loginFields.at(1), 'password');
     await tester.tap(find.text('Ingresar'));
     await tester.pump();
     for (
@@ -134,6 +174,7 @@ void main() {
     container.read(routerProvider).pop();
     await tester.pumpAndSettle();
     expect(find.text('Ingresar'), findsNothing);
+    expect(find.byType(ProductFormScreen), findsOneWidget);
 
     apiAdapter.loginResponse.complete(
       ResponseBody.fromString(
@@ -150,6 +191,30 @@ void main() {
     );
     for (
       var attempt = 0;
+      attempt < 10 && !apiAdapter.sessionStarted.isCompleted;
+      attempt++
+    ) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(apiAdapter.sessionStarted.isCompleted, isTrue);
+    for (var attempt = 0; attempt < 10; attempt++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(tokenStore.savedTokens?.tenantId, _tenantA);
+    expect(container.read(activeTenantIdProvider), _tenantA);
+
+    finishOperation.complete();
+    for (
+      var attempt = 0;
+      attempt < 10 && !operationFinished.isCompleted;
+      attempt++
+    ) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(operationFinished.isCompleted, isTrue);
+    await pendingAOperation;
+    for (
+      var attempt = 0;
       attempt < 20 && !activatedTenant.isCompleted;
       attempt++
     ) {
@@ -160,6 +225,13 @@ void main() {
 
     expect(tokenStore.savedTokens?.tenantId, _tenantB);
     expect(container.read(activeTenantIdProvider), _tenantB);
+    expect(find.byType(ProductFormScreen), findsNothing);
+    expect(
+      (await databaseA.select(databaseA.products).get()).single.name,
+      'Operation from A',
+    );
+    final databaseB = databaseManager.databaseForTenant(_tenantB);
+    expect((await databaseB.select(databaseB.products).get()), isEmpty);
     expect(identical(container.read(appDatabaseProvider), databaseA), isFalse);
     expect(
       identical(
@@ -211,6 +283,7 @@ AuthTokens _tokens(String tenantId) => AuthTokens(
 class _PendingLoginAdapter implements HttpClientAdapter {
   final loginStarted = Completer<void>();
   final loginResponse = Completer<ResponseBody>();
+  final sessionStarted = Completer<void>();
 
   @override
   Future<ResponseBody> fetch(
@@ -223,6 +296,7 @@ class _PendingLoginAdapter implements HttpClientAdapter {
       return loginResponse.future;
     }
     if (options.path == '/auth/session') {
+      sessionStarted.complete();
       return Future.value(
         ResponseBody.fromString(
           jsonEncode({'tenantId': _tenantB}),

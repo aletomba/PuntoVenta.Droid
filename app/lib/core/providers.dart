@@ -7,6 +7,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import '../data/auth/auth_repository.dart';
 import '../data/local/app_database.dart';
 import '../data/local/tenant_database_manager.dart';
+import 'tenant_operation_coordinator.dart';
 import 'tenant_id.dart';
 
 const _apiBaseUrl = String.fromEnvironment(
@@ -36,6 +37,10 @@ final tenantDatabaseManagerProvider = Provider<TenantDatabaseManager>((ref) {
   return manager;
 });
 
+final tenantOperationCoordinatorProvider = Provider<TenantOperationCoordinator>(
+  (ref) => TenantOperationCoordinator(),
+);
+
 final authRepositoryProvider = Provider<AuthRepository>((ref) {
   final databaseManager = ref.watch(tenantDatabaseManagerProvider);
   return AuthRepository(
@@ -44,10 +49,10 @@ final authRepositoryProvider = Provider<AuthRepository>((ref) {
     prepareTenant: (tenantId) async {
       await databaseManager.openTenant(tenantId);
     },
-    onTenantActivated: (tenantId) {
-      ref
+    commitTenantSession: (tenantId, persist) {
+      return ref
           .read(activeTenantIdProvider.notifier)
-          .activateVerifiedTenant(tenantId);
+          .commitTenantSession(tenantId, persist);
     },
   );
 });
@@ -56,10 +61,31 @@ class ActiveTenantIdNotifier extends Notifier<String?> {
   @override
   String? build() => null;
 
-  void activateVerifiedTenant(String tenantId) {
+  Future<void> activateVerifiedTenant(String tenantId) async {
     final normalizedId = normalizeTenantId(tenantId);
     ref.read(tenantDatabaseManagerProvider).databaseForTenant(normalizedId);
-    state = normalizedId;
+    await ref
+        .read(tenantOperationCoordinatorProvider)
+        .switchTenant(state, () => state = normalizedId);
+  }
+
+  Future<bool> commitTenantSession(
+    String tenantId,
+    Future<bool> Function() persist,
+  ) async {
+    final normalizedId = normalizeTenantId(tenantId);
+    ref.read(tenantDatabaseManagerProvider).databaseForTenant(normalizedId);
+    var saved = false;
+    await ref.read(tenantOperationCoordinatorProvider).switchTenant(
+      state,
+      () async {
+        saved = await persist();
+        if (saved) {
+          state = normalizedId;
+        }
+      },
+    );
+    return saved;
   }
 }
 
@@ -76,7 +102,9 @@ final tenantBootstrapProvider = FutureProvider<void>((ref) async {
   }
 
   await ref.read(tenantDatabaseManagerProvider).openTenant(tenantId);
-  ref.read(activeTenantIdProvider.notifier).activateVerifiedTenant(tenantId);
+  await ref
+      .read(activeTenantIdProvider.notifier)
+      .activateVerifiedTenant(tenantId);
 });
 
 final appDatabaseProvider = Provider<AppDatabase>((ref) {

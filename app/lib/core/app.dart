@@ -71,6 +71,14 @@ class PuntoVentaApp extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    ref.listen(activeTenantIdProvider, (previousTenantId, tenantId) {
+      if (previousTenantId != null &&
+          tenantId != null &&
+          previousTenantId != tenantId) {
+        ref.read(routerProvider).go('/');
+      }
+    });
+
     return MaterialApp.router(
       title: 'Punto de Venta',
       theme: ThemeData(

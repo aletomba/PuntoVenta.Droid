@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../core/money.dart';
+import '../../core/providers.dart';
 import '../../data/local/app_database.dart';
 import '../../data/products/products_repository.dart';
 import '../scanner/scanner_formats.dart';
@@ -17,18 +18,30 @@ class NewSaleScreen extends ConsumerStatefulWidget {
 
 class _NewSaleScreenState extends ConsumerState<NewSaleScreen> {
   String _query = '';
+  late final String _tenantId;
+  late final ProductsRepository _productsRepository;
+
+  @override
+  void initState() {
+    super.initState();
+    _tenantId = ref.read(activeTenantIdProvider)!;
+    _productsRepository = ref.read(productsRepositoryProvider);
+  }
+
+  bool get _isTenantActive => ref.read(activeTenantIdProvider) == _tenantId;
 
   Future<void> _scan() async {
+    if (!_isTenantActive) {
+      return;
+    }
     final rawCode = await context.push<String>('/sales/scan');
     final code = normalizeScannedCode(rawCode);
-    if (code == null || !mounted) {
+    if (code == null || !mounted || !_isTenantActive) {
       return;
     }
 
-    final product = await ref
-        .read(productsRepositoryProvider)
-        .findByBarcode(code);
-    if (!mounted) {
+    final product = await _productsRepository.findByBarcode(code);
+    if (!mounted || !_isTenantActive) {
       return;
     }
     if (product == null) {
@@ -39,24 +52,25 @@ class _NewSaleScreenState extends ConsumerState<NewSaleScreen> {
   }
 
   Future<void> _createProduct({String? barcode}) async {
+    if (!_isTenantActive) {
+      return;
+    }
     final draft = await showDialog<_ProductDraft>(
       context: context,
       builder: (context) => _NewProductDialog(barcode: barcode),
     );
-    if (draft == null || !mounted) {
+    if (draft == null || !mounted || !_isTenantActive) {
       return;
     }
 
     try {
-      final product = await ref
-          .read(productsRepositoryProvider)
-          .create(
-            barcode: draft.barcode,
-            name: draft.name,
-            priceCents: draft.priceCents,
-            stock: draft.stock,
-          );
-      if (mounted) {
+      final product = await _productsRepository.create(
+        barcode: draft.barcode,
+        name: draft.name,
+        priceCents: draft.priceCents,
+        stock: draft.stock,
+      );
+      if (mounted && _isTenantActive) {
         _addToCart(product);
       }
     } on FormatException catch (error) {
@@ -69,11 +83,14 @@ class _NewSaleScreenState extends ConsumerState<NewSaleScreen> {
   }
 
   Future<void> _addFreeItem() async {
+    if (!_isTenantActive) {
+      return;
+    }
     final draft = await showDialog<_FreeItemDraft>(
       context: context,
       builder: (context) => const _FreeItemDialog(),
     );
-    if (draft == null || !mounted) {
+    if (draft == null || !mounted || !_isTenantActive) {
       return;
     }
     ref
@@ -85,6 +102,9 @@ class _NewSaleScreenState extends ConsumerState<NewSaleScreen> {
   }
 
   void _addToCart(Product product) {
+    if (!_isTenantActive) {
+      return;
+    }
     final added = ref.read(cartProvider.notifier).addProduct(product);
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(

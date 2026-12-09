@@ -412,14 +412,16 @@ class AuthRepository {
     this._client,
     this._tokenStore, {
     Future<void> Function(String tenantId)? prepareTenant,
-    void Function(String tenantId)? onTenantActivated,
+    Future<bool> Function(String tenantId, Future<bool> Function() persist)?
+    commitTenantSession,
   }) : _prepareTenant = prepareTenant ?? _prepareNothing,
-       _onTenantActivated = onTenantActivated ?? _activateNothing;
+       _commitTenantSession = commitTenantSession ?? _commitWithoutActivation;
 
   final Dio _client;
   final AuthTokenStore _tokenStore;
   final Future<void> Function(String tenantId) _prepareTenant;
-  final void Function(String tenantId) _onTenantActivated;
+  final Future<bool> Function(String tenantId, Future<bool> Function() persist)
+  _commitTenantSession;
   int _nextLoginAttempt = 0;
   int _currentLoginAttempt = 0;
   Future<void> _attemptRegistrationQueue = Future<void>.value();
@@ -468,11 +470,11 @@ class AuthRepository {
       loginAttempt,
       tokenAttemptId,
       tokens,
+      tenantId,
     );
     if (!isCurrentAttempt || loginAttempt != _currentLoginAttempt) {
       return null;
     }
-    _onTenantActivated(tenantId);
     return tokens;
   }
 
@@ -505,7 +507,10 @@ class AuthRepository {
   }
 
   static Future<void> _prepareNothing(String _) async {}
-  static void _activateNothing(String _) {}
+  static Future<bool> _commitWithoutActivation(
+    String _,
+    Future<bool> Function() persist,
+  ) => persist();
 
   Future<int> _registerAttempt() async {
     final previousRegistration = _attemptRegistrationQueue;
@@ -525,6 +530,7 @@ class AuthRepository {
     int loginAttempt,
     int tokenAttemptId,
     AuthTokens tokens,
+    String tenantId,
   ) async {
     final previousWrite = _tokenWriteQueue;
     final completedWrite = Completer<void>();
@@ -538,12 +544,14 @@ class AuthRepository {
         return false;
       }
 
-      final saved = await _tokenStore.saveIfCurrent(
-        tokens,
-        tokenAttemptId,
-        () => loginAttempt == _currentLoginAttempt,
-      );
-      return saved && loginAttempt == _currentLoginAttempt;
+      return await _commitTenantSession(tenantId, () async {
+        final saved = await _tokenStore.saveIfCurrent(
+          tokens,
+          tokenAttemptId,
+          () => loginAttempt == _currentLoginAttempt,
+        );
+        return saved && loginAttempt == _currentLoginAttempt;
+      });
     } finally {
       completedWrite.complete();
     }
