@@ -3,6 +3,12 @@ import { createServer } from 'node:http';
 const host = process.env.MOCK_HOST ?? '127.0.0.1';
 const port = Number(process.env.MOCK_PORT ?? 4010);
 const tenantId = 'c3e6620a-7fd0-43eb-9fc9-a6de068304d9';
+const sessionTenants = new Map([
+  ['Bearer mock-access-token', tenantId],
+  ['Bearer mock-access-token-no-tenant', null],
+  ['Bearer mock-access-token-invalid-tenant', 'not-a-guid'],
+]);
+const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const productId = 'b176f70d-b1f8-4f01-b99b-5b2677c67952';
 const saleId = 'f81d7795-31f8-44fa-9f54-1f2e31a42d07';
 const now = new Date().toISOString();
@@ -65,11 +71,12 @@ const server = createServer((request, response) => {
   }
 
   if (method === 'GET' && url.pathname === '/auth/session') {
-    if (request.headers.authorization !== 'Bearer mock-access-token') {
+    const sessionTenantId = sessionTenants.get(request.headers.authorization);
+    if (typeof sessionTenantId !== 'string' || !uuidPattern.test(sessionTenantId)) {
       respond(response, 401, { code: 'unauthorized', message: 'No autorizado.' });
       return;
     }
-    respond(response, 200, { tenantId });
+    respond(response, 200, { tenantId: sessionTenantId });
     return;
   }
 

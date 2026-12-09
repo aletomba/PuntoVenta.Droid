@@ -72,6 +72,7 @@ paths:
                 $ref: '#/components/schemas/AuthSession'
         '401':
           $ref: '#/components/responses/Error'
+          description: Token ausente o inválido, o sesión sin identificador de comercio válido; código unauthorized.
   /products:
     get:
       tags: [Products]
