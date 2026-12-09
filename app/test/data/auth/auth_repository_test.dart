@@ -453,6 +453,51 @@ void main() {
   );
 
   test(
+    'falls back to attempt state when invalidation journal write fails',
+    () async {
+      final storage = _MemoryAuthTokenStorage();
+      storage.values['auth.tokens'] = jsonEncode(
+        _tokens('existing-token').toJson(),
+      );
+      final store = SecureAuthTokenStore(storage);
+      final firstAttemptId = await store.beginAttempt();
+      final commitStarted = Completer<void>();
+      final finishCommit = Completer<void>();
+      var isFirstAttemptCurrent = true;
+      storage.beforeWrite = (key, value) async {
+        if (key == 'auth.tokens.transaction' &&
+            (jsonDecode(value) as Map<String, dynamic>)['committed'] == true) {
+          commitStarted.complete();
+          await finishCommit.future;
+        }
+        if (key == 'auth.tokens.invalidation_journal') {
+          throw PlatformException(code: 'invalidation_write_failed');
+        }
+      };
+
+      final firstSave = store.saveIfCurrent(
+        _tokens('stale-token'),
+        firstAttemptId,
+        () => isFirstAttemptCurrent,
+      );
+      await commitStarted.future;
+
+      expect(await store.beginAttempt(), 2);
+      isFirstAttemptCurrent = false;
+      finishCommit.complete();
+
+      expect(await firstSave, isFalse);
+      final attemptState =
+          jsonDecode(storage.values['auth.tokens.attempt_state']!)
+              as Map<String, dynamic>;
+      expect(attemptState['invalidatedAttempts'], [firstAttemptId]);
+
+      final loaded = await SecureAuthTokenStore(storage).load();
+      expect(loaded?.accessToken, 'existing-token');
+    },
+  );
+
+  test(
     'does not restore a prior login when the next attempt registration fails',
     () async {
       final storage = _MemoryAuthTokenStorage();

@@ -124,10 +124,7 @@ class SecureAuthTokenStore implements AuthTokenStore {
         try {
           await _writeInvalidationJournal(invalidationJournal);
         } on PlatformException {
-          final persistedJournal = await _readInvalidationJournal();
-          if (!persistedJournal.contains(inFlightAttemptId)) {
-            rethrow;
-          }
+          // The attempt state below is a second durable record of invalidation.
         }
       }
       try {
