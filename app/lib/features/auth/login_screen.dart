@@ -42,16 +42,6 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
         return;
       }
 
-      final tenantId = tokens.tenantId;
-      if (tenantId == null) {
-        throw const AuthException(
-          'La sesión no tiene un comercio verificado. Inicia sesión nuevamente.',
-        );
-      }
-      ref
-          .read(activeTenantIdProvider.notifier)
-          .activateVerifiedTenant(tenantId);
-
       final messenger = ScaffoldMessenger.of(context);
       context.go('/');
       messenger.showSnackBar(

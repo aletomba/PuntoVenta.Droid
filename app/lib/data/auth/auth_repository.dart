@@ -412,11 +412,14 @@ class AuthRepository {
     this._client,
     this._tokenStore, {
     Future<void> Function(String tenantId)? prepareTenant,
-  }) : _prepareTenant = prepareTenant ?? _prepareNothing;
+    void Function(String tenantId)? onTenantActivated,
+  }) : _prepareTenant = prepareTenant ?? _prepareNothing,
+       _onTenantActivated = onTenantActivated ?? _activateNothing;
 
   final Dio _client;
   final AuthTokenStore _tokenStore;
   final Future<void> Function(String tenantId) _prepareTenant;
+  final void Function(String tenantId) _onTenantActivated;
   int _nextLoginAttempt = 0;
   int _currentLoginAttempt = 0;
   Future<void> _attemptRegistrationQueue = Future<void>.value();
@@ -469,6 +472,7 @@ class AuthRepository {
     if (!isCurrentAttempt || loginAttempt != _currentLoginAttempt) {
       return null;
     }
+    _onTenantActivated(tenantId);
     return tokens;
   }
 
@@ -501,6 +505,7 @@ class AuthRepository {
   }
 
   static Future<void> _prepareNothing(String _) async {}
+  static void _activateNothing(String _) {}
 
   Future<int> _registerAttempt() async {
     final previousRegistration = _attemptRegistrationQueue;

@@ -44,6 +44,11 @@ final authRepositoryProvider = Provider<AuthRepository>((ref) {
     prepareTenant: (tenantId) async {
       await databaseManager.openTenant(tenantId);
     },
+    onTenantActivated: (tenantId) {
+      ref
+          .read(activeTenantIdProvider.notifier)
+          .activateVerifiedTenant(tenantId);
+    },
   );
 });
 
