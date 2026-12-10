@@ -84,48 +84,45 @@ void main() {
     expect(tokenStore.savedTokens, isNull);
   });
 
-  test(
-    'does not overwrite a newer session when login responses arrive out of order',
-    () async {
-      final firstResponse = Completer<ResponseBody>();
-      final secondResponse = Completer<ResponseBody>();
-      final firstRequestStarted = Completer<void>();
-      final secondRequestStarted = Completer<void>();
-      var requestCount = 0;
-      adapter.responseHandler = (_) {
-        requestCount++;
-        if (requestCount == 1) {
-          firstRequestStarted.complete();
-          return firstResponse.future;
-        }
+  test('does not overwrite a newer session when login responses arrive out of order', () async {
+    final firstResponse = Completer<ResponseBody>();
+    final secondResponse = Completer<ResponseBody>();
+    final firstRequestStarted = Completer<void>();
+    final secondRequestStarted = Completer<void>();
+    var requestCount = 0;
+    adapter.responseHandler = (_) {
+      requestCount++;
+      if (requestCount == 1) {
+        firstRequestStarted.complete();
+        return firstResponse.future;
+      }
 
-        secondRequestStarted.complete();
-        return secondResponse.future;
-      };
+      secondRequestStarted.complete();
+      return secondResponse.future;
+    };
 
-      final firstLogin = repository.login(
-        email: 'first@example.test',
-        password: 'secret',
-      );
-      await firstRequestStarted.future;
+    final firstLogin = repository.login(
+      email: 'first@example.test',
+      password: 'secret',
+    );
+    await firstRequestStarted.future;
 
-      final secondLogin = repository.login(
-        email: 'second@example.test',
-        password: 'secret',
-      );
-      await secondRequestStarted.future;
+    final secondLogin = repository.login(
+      email: 'second@example.test',
+      password: 'secret',
+    );
+    await secondRequestStarted.future;
 
-      secondResponse.complete(_tokenResponse('new-access-token'));
-      final secondTokens = await secondLogin;
-      expect(secondTokens?.accessToken, 'new-access-token');
-      expect(tokenStore.savedTokens?.accessToken, 'new-access-token');
+    secondResponse.complete(_tokenResponse('new-access-token'));
+    final secondTokens = await secondLogin;
+    expect(secondTokens?.accessToken, 'new-access-token');
+    expect(tokenStore.savedTokens?.accessToken, 'new-access-token');
 
-      firstResponse.complete(_tokenResponse('old-access-token'));
-      final firstTokens = await firstLogin;
-      expect(firstTokens, isNull);
-      expect(tokenStore.savedTokens?.accessToken, 'new-access-token');
-    },
-  );
+    firstResponse.complete(_tokenResponse('old-access-token'));
+    final firstTokens = await firstLogin;
+    expect(firstTokens, isNull);
+    expect(tokenStore.savedTokens?.accessToken, 'new-access-token');
+  });
 
   test(
     'serializes token writes when a newer login finishes during an older write',
@@ -384,16 +381,17 @@ void main() {
         email: 'second@example.test',
         password: 'wrong',
       );
+      await Future<void>.delayed(Duration.zero);
+      expect(secondRequestStarted.isCompleted, isFalse);
+      finishCommit.complete();
       await secondRequestStarted.future;
       secondResponse.complete(_errorResponse(401));
       await expectLater(secondLogin, throwsA(isA<AuthException>()));
 
-      finishCommit.complete();
-
       expect(await firstLogin, isNull);
-      final transaction =
-          jsonDecode(storage.values['auth.tokens.transaction']!)
-              as Map<String, dynamic>;
+      final transaction = jsonDecode(
+        storage.values['auth.tokens.transaction']!,
+      ) as Map<String, dynamic>;
       expect(transaction['committed'], isTrue);
 
       final loaded = await SecureAuthTokenStore(storage).load();
@@ -433,18 +431,19 @@ void main() {
           throw PlatformException(code: 'interrupted_after_write');
         }
       };
-      expect(await store.beginAttempt(), 2);
+      final nextAttempt = store.beginAttempt();
       isFirstAttemptCurrent = false;
       finishCommit.complete();
+      expect(await nextAttempt, 2);
 
       expect(await firstSave, isFalse);
-      final attemptState =
-          jsonDecode(storage.values['auth.tokens.attempt_state']!)
-              as Map<String, dynamic>;
+      final attemptState = jsonDecode(
+        storage.values['auth.tokens.attempt_state']!,
+      ) as Map<String, dynamic>;
       expect(attemptState['invalidatedAttempts'], [firstAttemptId]);
-      final transaction =
-          jsonDecode(storage.values['auth.tokens.transaction']!)
-              as Map<String, dynamic>;
+      final transaction = jsonDecode(
+        storage.values['auth.tokens.transaction']!,
+      ) as Map<String, dynamic>;
       expect(transaction['committed'], isTrue);
 
       final loaded = await SecureAuthTokenStore(storage).load();
@@ -482,14 +481,15 @@ void main() {
       );
       await commitStarted.future;
 
-      expect(await store.beginAttempt(), 2);
+      final nextAttempt = store.beginAttempt();
       isFirstAttemptCurrent = false;
       finishCommit.complete();
+      expect(await nextAttempt, 2);
 
       expect(await firstSave, isFalse);
-      final attemptState =
-          jsonDecode(storage.values['auth.tokens.attempt_state']!)
-              as Map<String, dynamic>;
+      final attemptState = jsonDecode(
+        storage.values['auth.tokens.attempt_state']!,
+      ) as Map<String, dynamic>;
       expect(attemptState['invalidatedAttempts'], [firstAttemptId]);
 
       final loaded = await SecureAuthTokenStore(storage).load();
@@ -498,7 +498,7 @@ void main() {
   );
 
   test(
-    'does not restore a prior login when the next attempt registration fails',
+    'does not restore a prior login when both invalidation writes fail',
     () async {
       final storage = _MemoryAuthTokenStorage();
       storage.values['auth.tokens'] = jsonEncode(
@@ -518,6 +518,9 @@ void main() {
         if (key == 'auth.tokens.attempt_state' &&
             (jsonDecode(value) as Map<String, dynamic>)['lastAttemptId'] == 2) {
           throw PlatformException(code: 'attempt_state_write_failed');
+        }
+        if (key == 'auth.tokens.invalidation_journal') {
+          throw PlatformException(code: 'invalidation_write_failed');
         }
       };
       final store = SecureAuthTokenStore(storage);
@@ -539,14 +542,20 @@ void main() {
       firstResponse.complete(_tokenResponse('stale-token'));
       await commitStarted.future;
 
-      await expectLater(
-        repository.login(email: 'second@example.test', password: 'wrong'),
-        throwsA(isA<AuthException>()),
+      final secondLogin = repository.login(
+        email: 'second@example.test',
+        password: 'wrong',
       );
+      await Future<void>.delayed(Duration.zero);
       expect(requestCount, 1);
       finishCommit.complete();
 
+      await expectLater(secondLogin, throwsA(isA<AuthException>()));
       expect(await firstLogin, isNull);
+      final transaction = jsonDecode(
+        storage.values['auth.tokens.transaction']!,
+      ) as Map<String, dynamic>;
+      expect(transaction['committed'], isFalse);
       final loaded = await SecureAuthTokenStore(storage).load();
       expect(loaded?.accessToken, 'existing-token');
     },

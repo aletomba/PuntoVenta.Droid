@@ -103,6 +103,7 @@ class SecureAuthTokenStore implements AuthTokenStore {
   final AuthTokenStorage _storage;
   int? _inFlightAttemptId;
   Future<void> _attemptRegistrationQueue = Future<void>.value();
+  Future<void> _storageOperationQueue = Future<void>.value();
 
   @override
   Future<int> beginAttempt() async {
@@ -114,49 +115,76 @@ class SecureAuthTokenStore implements AuthTokenStore {
 
     try {
       await previousRegistration;
-      final attemptState = await _readAttemptState();
-      final attemptId = attemptState.lastAttemptId + 1;
-      final invalidatedAttempts = {...attemptState.invalidatedAttempts};
-      if (inFlightAttemptId != null) {
-        invalidatedAttempts.add(inFlightAttemptId);
-        final invalidationJournal = await _readInvalidationJournal();
-        invalidationJournal.add(inFlightAttemptId);
+      return await _runStorageOperation(() async {
         try {
-          await _writeInvalidationJournal(invalidationJournal);
-        } on PlatformException {
-          // The attempt state below is a second durable record of invalidation.
+          final attemptState = await _readAttemptState();
+          final attemptId = attemptState.lastAttemptId + 1;
+          final invalidatedAttempts = {...attemptState.invalidatedAttempts};
+          if (inFlightAttemptId != null) {
+            invalidatedAttempts.add(inFlightAttemptId);
+            final invalidationJournal = await _readInvalidationJournal();
+            invalidationJournal.add(inFlightAttemptId);
+            try {
+              await _writeInvalidationJournal(invalidationJournal);
+            } on PlatformException {
+              // The attempt state below is a second durable record of invalidation.
+            }
+          }
+
+          try {
+            await _writeAttemptState(
+              lastAttemptId: attemptId,
+              invalidatedAttempts: invalidatedAttempts,
+            );
+          } on PlatformException {
+            final persistedState = await _readAttemptState();
+            if (persistedState.lastAttemptId != attemptId ||
+                !persistedState.invalidatedAttempts.containsAll(
+                  invalidatedAttempts,
+                )) {
+              rethrow;
+            }
+          }
+          return attemptId;
+        } on PlatformException catch (error) {
+          try {
+            await _restoreUnrecordedInvalidation(inFlightAttemptId);
+          } on PlatformException catch (rollbackError) {
+            throw AuthException(
+              'No se pudo registrar el intento de autenticación ni restaurar '
+              'la transacción previa: '
+              '${rollbackError.message ?? rollbackError.code}',
+            );
+          }
+          throw AuthException(
+            'No se pudo registrar el intento de autenticación: '
+            '${error.message ?? error.code}',
+          );
+        } on MissingPluginException {
+          throw const AuthException(
+            'El almacenamiento seguro no está disponible en este dispositivo.',
+          );
+        } on FormatException {
+          throw const AuthException(
+            'El estado de los intentos de autenticación no es válido.',
+          );
         }
-      }
-      try {
-        await _writeAttemptState(
-          lastAttemptId: attemptId,
-          invalidatedAttempts: invalidatedAttempts,
-        );
-      } on PlatformException {
-        final persistedState = await _readAttemptState();
-        if (persistedState.lastAttemptId != attemptId ||
-            !persistedState.invalidatedAttempts.containsAll(
-              invalidatedAttempts,
-            )) {
-          rethrow;
-        }
-      }
-      return attemptId;
-    } on PlatformException catch (error) {
-      throw AuthException(
-        'No se pudo registrar el intento de autenticación: '
-        '${error.message ?? error.code}',
-      );
-    } on MissingPluginException {
-      throw const AuthException(
-        'El almacenamiento seguro no está disponible en este dispositivo.',
-      );
-    } on FormatException {
-      throw const AuthException(
-        'El estado de los intentos de autenticación no es válido.',
-      );
+      });
     } finally {
       completedRegistration.complete();
+    }
+  }
+
+  Future<T> _runStorageOperation<T>(Future<T> Function() operation) async {
+    final previousOperation = _storageOperationQueue;
+    final completedOperation = Completer<void>();
+    _storageOperationQueue = completedOperation.future;
+
+    try {
+      await previousOperation;
+      return await operation();
+    } finally {
+      completedOperation.complete();
     }
   }
 
@@ -192,61 +220,63 @@ class SecureAuthTokenStore implements AuthTokenStore {
     AuthTokens tokens,
     int attemptId,
     bool Function() isCurrent,
-  ) async {
-    if (isCurrent()) {
-      _inFlightAttemptId = attemptId;
-    }
-    try {
-      if (!isCurrent()) {
-        return false;
+  ) {
+    return _runStorageOperation(() async {
+      if (isCurrent()) {
+        _inFlightAttemptId = attemptId;
       }
+      try {
+        if (!isCurrent()) {
+          return false;
+        }
 
-      final previousSelector = await _activeSelector();
-      final nextSelector = previousSelector == 'a' ? 'b' : 'a';
-      await _writeTransaction(
-        previousSelector: previousSelector,
-        nextSelector: nextSelector,
-        attemptId: attemptId,
-        committed: false,
-      );
-      await _storage.write(
-        _keyForSelector(nextSelector),
-        jsonEncode(tokens.toJson()),
-      );
-      if (!isCurrent()) {
-        return false;
-      }
+        final previousSelector = await _activeSelector();
+        final nextSelector = previousSelector == 'a' ? 'b' : 'a';
+        await _writeTransaction(
+          previousSelector: previousSelector,
+          nextSelector: nextSelector,
+          attemptId: attemptId,
+          committed: false,
+        );
+        await _storage.write(
+          _keyForSelector(nextSelector),
+          jsonEncode(tokens.toJson()),
+        );
+        if (!isCurrent()) {
+          return false;
+        }
 
-      await _storage.write(_activeKey, nextSelector);
-      if (!isCurrent()) {
-        return false;
-      }
+        await _storage.write(_activeKey, nextSelector);
+        if (!isCurrent()) {
+          return false;
+        }
 
-      await _writeTransaction(
-        previousSelector: previousSelector,
-        nextSelector: nextSelector,
-        attemptId: attemptId,
-        committed: true,
-      );
-      return isCurrent();
-    } on PlatformException catch (error) {
-      throw AuthException(
-        'No se pudieron guardar las credenciales de forma segura: '
-        '${error.message ?? error.code}',
-      );
-    } on MissingPluginException {
-      throw const AuthException(
-        'El almacenamiento seguro no está disponible en este dispositivo.',
-      );
-    } on FormatException {
-      throw const AuthException(
-        'El estado de las credenciales guardadas no es válido.',
-      );
-    } finally {
-      if (_inFlightAttemptId == attemptId) {
-        _inFlightAttemptId = null;
+        await _writeTransaction(
+          previousSelector: previousSelector,
+          nextSelector: nextSelector,
+          attemptId: attemptId,
+          committed: true,
+        );
+        return isCurrent();
+      } on PlatformException catch (error) {
+        throw AuthException(
+          'No se pudieron guardar las credenciales de forma segura: '
+          '${error.message ?? error.code}',
+        );
+      } on MissingPluginException {
+        throw const AuthException(
+          'El almacenamiento seguro no está disponible en este dispositivo.',
+        );
+      } on FormatException {
+        throw const AuthException(
+          'El estado de las credenciales guardadas no es válido.',
+        );
+      } finally {
+        if (_inFlightAttemptId == attemptId) {
+          _inFlightAttemptId = null;
+        }
       }
-    }
+    });
   }
 
   Future<String?> _activeSelector() async {
@@ -287,6 +317,49 @@ class SecureAuthTokenStore implements AuthTokenStore {
       );
     }
     return selector;
+  }
+
+  Future<void> _restoreUnrecordedInvalidation(int? attemptId) async {
+    if (attemptId == null) {
+      return;
+    }
+
+    final attemptState = await _readAttemptState();
+    final invalidationJournal = await _readInvalidationJournal();
+    if (attemptState.invalidatedAttempts.contains(attemptId) ||
+        invalidationJournal.contains(attemptId)) {
+      return;
+    }
+
+    final transactionValue = await _storage.read(_transactionKey);
+    if (transactionValue == null) {
+      return;
+    }
+
+    final transaction = jsonDecode(transactionValue);
+    if (transaction is! Map<String, dynamic> ||
+        transaction['committed'] is! bool ||
+        transaction['attemptId'] is! int ||
+        (transaction['attemptId'] as int) < 0 ||
+        (transaction['previous'] != null &&
+            transaction['previous'] != 'a' &&
+            transaction['previous'] != 'b') ||
+        (transaction['next'] != 'a' && transaction['next'] != 'b')) {
+      throw const AuthException(
+        'El estado de las credenciales guardadas no es válido.',
+      );
+    }
+    if (transaction['attemptId'] != attemptId ||
+        transaction['committed'] != true) {
+      return;
+    }
+
+    await _writeTransaction(
+      previousSelector: transaction['previous'] as String?,
+      nextSelector: transaction['next'] as String,
+      attemptId: attemptId,
+      committed: false,
+    );
   }
 
   String _keyForSelector(String? selector) => switch (selector) {
