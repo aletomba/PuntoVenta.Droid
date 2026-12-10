@@ -84,45 +84,48 @@ void main() {
     expect(tokenStore.savedTokens, isNull);
   });
 
-  test('does not overwrite a newer session when login responses arrive out of order', () async {
-    final firstResponse = Completer<ResponseBody>();
-    final secondResponse = Completer<ResponseBody>();
-    final firstRequestStarted = Completer<void>();
-    final secondRequestStarted = Completer<void>();
-    var requestCount = 0;
-    adapter.responseHandler = (_) {
-      requestCount++;
-      if (requestCount == 1) {
-        firstRequestStarted.complete();
-        return firstResponse.future;
-      }
+  test(
+    'does not overwrite a newer session when login responses arrive out of order',
+    () async {
+      final firstResponse = Completer<ResponseBody>();
+      final secondResponse = Completer<ResponseBody>();
+      final firstRequestStarted = Completer<void>();
+      final secondRequestStarted = Completer<void>();
+      var requestCount = 0;
+      adapter.responseHandler = (_) {
+        requestCount++;
+        if (requestCount == 1) {
+          firstRequestStarted.complete();
+          return firstResponse.future;
+        }
 
-      secondRequestStarted.complete();
-      return secondResponse.future;
-    };
+        secondRequestStarted.complete();
+        return secondResponse.future;
+      };
 
-    final firstLogin = repository.login(
-      email: 'first@example.test',
-      password: 'secret',
-    );
-    await firstRequestStarted.future;
+      final firstLogin = repository.login(
+        email: 'first@example.test',
+        password: 'secret',
+      );
+      await firstRequestStarted.future;
 
-    final secondLogin = repository.login(
-      email: 'second@example.test',
-      password: 'secret',
-    );
-    await secondRequestStarted.future;
+      final secondLogin = repository.login(
+        email: 'second@example.test',
+        password: 'secret',
+      );
+      await secondRequestStarted.future;
 
-    secondResponse.complete(_tokenResponse('new-access-token'));
-    final secondTokens = await secondLogin;
-    expect(secondTokens?.accessToken, 'new-access-token');
-    expect(tokenStore.savedTokens?.accessToken, 'new-access-token');
+      secondResponse.complete(_tokenResponse('new-access-token'));
+      final secondTokens = await secondLogin;
+      expect(secondTokens?.accessToken, 'new-access-token');
+      expect(tokenStore.savedTokens?.accessToken, 'new-access-token');
 
-    firstResponse.complete(_tokenResponse('old-access-token'));
-    final firstTokens = await firstLogin;
-    expect(firstTokens, isNull);
-    expect(tokenStore.savedTokens?.accessToken, 'new-access-token');
-  });
+      firstResponse.complete(_tokenResponse('old-access-token'));
+      final firstTokens = await firstLogin;
+      expect(firstTokens, isNull);
+      expect(tokenStore.savedTokens?.accessToken, 'new-access-token');
+    },
+  );
 
   test(
     'serializes token writes when a newer login finishes during an older write',

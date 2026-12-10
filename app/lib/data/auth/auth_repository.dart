@@ -155,6 +155,16 @@ class SecureAuthTokenStore implements AuthTokenStore {
               'la transacción previa: '
               '${rollbackError.message ?? rollbackError.code}',
             );
+          } on MissingPluginException {
+            throw const AuthException(
+              'No se pudo registrar el intento y el almacenamiento seguro '
+              'no está disponible para restaurar la sesión previa.',
+            );
+          } on FormatException {
+            throw const AuthException(
+              'No se pudo registrar el intento y el estado de la sesión '
+              'previa no es válido.',
+            );
           }
           throw AuthException(
             'No se pudo registrar el intento de autenticación: '
