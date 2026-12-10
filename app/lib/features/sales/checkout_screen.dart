@@ -4,6 +4,7 @@ import 'package:go_router/go_router.dart';
 
 import '../../core/money.dart';
 import '../../core/providers.dart';
+import '../../core/tenant_operation_coordinator.dart';
 import '../../data/sales/sales_repository.dart';
 import 'cart_provider.dart';
 import 'ticket_service.dart';
@@ -57,6 +58,17 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
         ScaffoldMessenger.of(
           context,
         ).showSnackBar(SnackBar(content: Text(error.message)));
+      }
+      return;
+    } on TenantOperationCancelledException {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Se canceló porque cambió el comercio; no se guardó la venta.',
+            ),
+          ),
+        );
       }
       return;
     } finally {

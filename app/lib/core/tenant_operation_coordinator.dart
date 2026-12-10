@@ -1,17 +1,25 @@
 import 'dart:async';
 
+class TenantOperationCancelledException implements Exception {
+  const TenantOperationCancelledException(this.tenantId);
+
+  final String tenantId;
+
+  @override
+  String toString() =>
+      'La operación del comercio $tenantId se canceló porque cambió la sesión activa.';
+}
+
 class TenantOperationCoordinator {
   final Map<String, int> _activeOperations = {};
   final Map<String, Completer<void>> _drained = {};
   final Map<String, Completer<void>> _switches = {};
 
   Future<T> run<T>(String tenantId, Future<T> Function() operation) async {
-    while (true) {
-      final switching = _switches[tenantId];
-      if (switching == null) {
-        break;
-      }
+    final switching = _switches[tenantId];
+    if (switching != null) {
       await switching.future;
+      throw TenantOperationCancelledException(tenantId);
     }
 
     _activeOperations.update(tenantId, (count) => count + 1, ifAbsent: () => 1);

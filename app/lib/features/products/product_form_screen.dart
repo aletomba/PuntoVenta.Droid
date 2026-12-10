@@ -5,6 +5,7 @@ import 'package:go_router/go_router.dart';
 
 import '../../core/money.dart';
 import '../../core/providers.dart';
+import '../../core/tenant_operation_coordinator.dart';
 import '../../data/local/app_database.dart';
 import '../../data/products/products_repository.dart';
 import '../scanner/scanner_screen.dart';
@@ -99,6 +100,16 @@ class _ProductFormScreenState extends ConsumerState<ProductFormScreen> {
       if (mounted) {
         context.pop();
       }
+    } on TenantOperationCancelledException {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Se canceló porque cambió el comercio; no se guardaron los cambios.',
+            ),
+          ),
+        );
+      }
     } finally {
       if (mounted) {
         setState(() => _loading = false);
@@ -139,6 +150,16 @@ class _ProductFormScreenState extends ConsumerState<ProductFormScreen> {
       await _repository.softDelete(product.id);
       if (mounted) {
         context.pop();
+      }
+    } on TenantOperationCancelledException {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Se canceló porque cambió el comercio; no se eliminó el producto.',
+            ),
+          ),
+        );
       }
     } finally {
       if (mounted) {

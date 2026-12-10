@@ -4,6 +4,7 @@ import 'package:go_router/go_router.dart';
 
 import '../../core/money.dart';
 import '../../core/providers.dart';
+import '../../core/tenant_operation_coordinator.dart';
 import '../../data/local/app_database.dart';
 import '../../data/products/products_repository.dart';
 import '../scanner/scanner_formats.dart';
@@ -40,7 +41,21 @@ class _NewSaleScreenState extends ConsumerState<NewSaleScreen> {
       return;
     }
 
-    final product = await _productsRepository.findByBarcode(code);
+    late final Product? product;
+    try {
+      product = await _productsRepository.findByBarcode(code);
+    } on TenantOperationCancelledException {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Se canceló porque cambió el comercio; no se buscó el producto.',
+            ),
+          ),
+        );
+      }
+      return;
+    }
     if (!mounted || !_isTenantActive) {
       return;
     }
@@ -78,6 +93,16 @@ class _NewSaleScreenState extends ConsumerState<NewSaleScreen> {
         ScaffoldMessenger.of(
           context,
         ).showSnackBar(SnackBar(content: Text(error.message)));
+      }
+    } on TenantOperationCancelledException {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Se canceló porque cambió el comercio; no se creó el producto.',
+            ),
+          ),
+        );
       }
     }
   }

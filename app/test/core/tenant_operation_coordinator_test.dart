@@ -12,7 +12,7 @@ void main() {
       final coordinator = TenantOperationCoordinator();
       final activeOperationStarted = Completer<void>();
       final finishActiveOperation = Completer<void>();
-      final queuedOperationStarted = Completer<void>();
+      var queuedOperationStarted = false;
       var activeTenantId = tenantA;
 
       final activeOperation = coordinator.run(tenantA, () async {
@@ -25,20 +25,23 @@ void main() {
         activeTenantId = tenantB;
       });
       final queuedOperation = coordinator.run(tenantA, () async {
-        queuedOperationStarted.complete();
+        queuedOperationStarted = true;
       });
       await Future<void>.delayed(Duration.zero);
 
       expect(activeTenantId, tenantA);
-      expect(queuedOperationStarted.isCompleted, isFalse);
+      expect(queuedOperationStarted, isFalse);
 
       finishActiveOperation.complete();
       await activeOperation;
       await activation;
-      await queuedOperationStarted.future;
-      await queuedOperation;
+      await expectLater(
+        queuedOperation,
+        throwsA(isA<TenantOperationCancelledException>()),
+      );
 
       expect(activeTenantId, tenantB);
+      expect(queuedOperationStarted, isFalse);
     },
   );
 }
