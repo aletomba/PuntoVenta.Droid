@@ -261,12 +261,19 @@ class SecureAuthTokenStore implements AuthTokenStore {
           return false;
         }
 
-        await _writeTransaction(
-          previousSelector: previousSelector,
-          nextSelector: nextSelector,
-          attemptId: attemptId,
-          committed: true,
-        );
+        try {
+          await _writeTransaction(
+            previousSelector: previousSelector,
+            nextSelector: nextSelector,
+            attemptId: attemptId,
+            committed: true,
+          );
+        } on PlatformException {
+          if (await _activeSelector() == nextSelector) {
+            return isCurrent();
+          }
+          rethrow;
+        }
         return isCurrent();
       } on PlatformException catch (error) {
         throw AuthException(

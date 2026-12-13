@@ -339,6 +339,34 @@ void main() {
   );
 
   test(
+    'confirms saved tokens if the commit marker write fails after persisting',
+    () async {
+      final storage = _MemoryAuthTokenStorage();
+      storage.values['auth.tokens'] = jsonEncode(
+        _tokens('existing-token').toJson(),
+      );
+      final store = SecureAuthTokenStore(storage);
+      final attemptId = await store.beginAttempt();
+      storage.afterWrite = (key, value) async {
+        if (key == 'auth.tokens.transaction' &&
+            (jsonDecode(value) as Map<String, dynamic>)['committed'] == true) {
+          throw PlatformException(code: 'write_failed_after_persist');
+        }
+      };
+
+      final saved = await store.saveIfCurrent(
+        _tokens('new-token'),
+        attemptId,
+        () => true,
+      );
+
+      expect(saved, isTrue);
+      final loaded = await SecureAuthTokenStore(storage).load();
+      expect(loaded?.accessToken, 'new-token');
+    },
+  );
+
+  test(
     'keeps previous tokens when a newer login fails during transaction commit',
     () async {
       final storage = _MemoryAuthTokenStorage();
