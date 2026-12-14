@@ -8,6 +8,13 @@ Accept: application/json
 @accessToken = REEMPLAZAR_TOKEN_ADMIN
 @saleId = 00000000-0000-0000-0000-000000000001
 
+### Obtener el comercio de la sesión autenticada
+GET {{PuntoVenta.Api_HostAddress}}/auth/session
+Authorization: Bearer {{accessToken}}
+
+### Sesión sin autenticación (401)
+GET {{PuntoVenta.Api_HostAddress}}/auth/session
+
 ### Anular venta (solo Admin)
 POST {{PuntoVenta.Api_HostAddress}}/sales/{{saleId}}/void
 Authorization: Bearer {{accessToken}}
