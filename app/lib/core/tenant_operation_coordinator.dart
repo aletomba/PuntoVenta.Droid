@@ -14,6 +14,7 @@ class TenantOperationCoordinator {
   final Map<String, int> _activeOperations = {};
   final Map<String, Completer<void>> _drained = {};
   final Map<String, Completer<void>> _switches = {};
+  Future<void>? _switchQueue;
 
   Future<T> run<T>(String tenantId, Future<T> Function() operation) async {
     final switching = _switches[tenantId];
@@ -36,28 +37,77 @@ class TenantOperationCoordinator {
     }
   }
 
-  Future<void> switchTenant(
-    String? currentTenantId,
-    FutureOr<void> Function() activate,
-  ) async {
-    if (currentTenantId == null) {
-      await activate();
-      return;
-    }
+  Future<void> switchTenant({
+    required String? Function() currentTenantId,
+    required String targetTenantId,
+    bool Function()? canActivate,
+    FutureOr<void> Function()? prepare,
+    required FutureOr<void> Function() activate,
+  }) {
+    final previousSwitch = _switchQueue;
+    final completedSwitch = Completer<void>();
+    final completedSwitchFuture = completedSwitch.future;
+    _switchQueue = completedSwitchFuture;
 
-    final switching = Completer<void>();
-    _switches[currentTenantId] = switching;
+    return _runSwitch(
+      previousSwitch: previousSwitch,
+      completedSwitch: completedSwitch,
+      completedSwitchFuture: completedSwitchFuture,
+      currentTenantId: currentTenantId,
+      targetTenantId: targetTenantId,
+      canActivate: canActivate,
+      prepare: prepare,
+      activate: activate,
+    );
+  }
+
+  Future<void> _runSwitch({
+    required Future<void>? previousSwitch,
+    required Completer<void> completedSwitch,
+    required Future<void> completedSwitchFuture,
+    required String? Function() currentTenantId,
+    required String targetTenantId,
+    required bool Function()? canActivate,
+    required FutureOr<void> Function()? prepare,
+    required FutureOr<void> Function() activate,
+  }) async {
+    if (previousSwitch != null) {
+      await previousSwitch;
+    }
     try {
-      if ((_activeOperations[currentTenantId] ?? 0) > 0) {
-        final drained = Completer<void>();
-        _drained[currentTenantId] = drained;
-        await drained.future;
+      if (canActivate != null && !canActivate()) {
+        return;
       }
-      await activate();
+
+      final current = currentTenantId();
+      if (current == null || current == targetTenantId) {
+        await prepare?.call();
+        await activate();
+        return;
+      }
+
+      final switching = Completer<void>();
+      _switches[current] = switching;
+      try {
+        if ((_activeOperations[current] ?? 0) > 0) {
+          final drained = Completer<void>();
+          _drained[current] = drained;
+          await drained.future;
+        }
+        await prepare?.call();
+        await activate();
+      } finally {
+        _drained.remove(current);
+        if (identical(_switches[current], switching)) {
+          _switches.remove(current);
+        }
+        switching.complete();
+      }
     } finally {
-      _drained.remove(currentTenantId);
-      _switches.remove(currentTenantId);
-      switching.complete();
+      completedSwitch.complete();
+      if (identical(_switchQueue, completedSwitchFuture)) {
+        _switchQueue = null;
+      }
     }
   }
 }

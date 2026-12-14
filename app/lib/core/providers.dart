@@ -68,17 +68,27 @@ class ActiveTenantIdNotifier extends Notifier<String?> {
   Future<void> activateVerifiedTenant(
     String tenantId, {
     int? expectedSessionRevision,
+    Future<void> Function()? prepare,
   }) async {
     final normalizedId = normalizeTenantId(tenantId);
-    ref.read(tenantDatabaseManagerProvider).databaseForTenant(normalizedId);
-    await ref.read(tenantOperationCoordinatorProvider).switchTenant(state, () {
-      if (expectedSessionRevision != null &&
-          expectedSessionRevision != _sessionRevision) {
-        return;
-      }
-      state = normalizedId;
-      _sessionRevision++;
-    });
+    final databaseManager = ref.read(tenantDatabaseManagerProvider);
+    await ref
+        .read(tenantOperationCoordinatorProvider)
+        .switchTenant(
+          currentTenantId: () => state,
+          targetTenantId: normalizedId,
+          canActivate: () =>
+              expectedSessionRevision == null ||
+              expectedSessionRevision == _sessionRevision,
+          prepare: () async {
+            await prepare?.call();
+            databaseManager.databaseForTenant(normalizedId);
+          },
+          activate: () {
+            state = normalizedId;
+            _sessionRevision++;
+          },
+        );
   }
 
   Future<bool> commitTenantSession(
@@ -88,16 +98,19 @@ class ActiveTenantIdNotifier extends Notifier<String?> {
     final normalizedId = normalizeTenantId(tenantId);
     ref.read(tenantDatabaseManagerProvider).databaseForTenant(normalizedId);
     var saved = false;
-    await ref.read(tenantOperationCoordinatorProvider).switchTenant(
-      state,
-      () async {
-        saved = await persist();
-        if (saved) {
-          state = normalizedId;
-          _sessionRevision++;
-        }
-      },
-    );
+    await ref
+        .read(tenantOperationCoordinatorProvider)
+        .switchTenant(
+          currentTenantId: () => state,
+          targetTenantId: normalizedId,
+          activate: () async {
+            saved = await persist();
+            if (saved) {
+              state = normalizedId;
+              _sessionRevision++;
+            }
+          },
+        );
     return saved;
   }
 }
@@ -119,10 +132,12 @@ final tenantBootstrapProvider = FutureProvider<void>((ref) async {
     return;
   }
 
-  await ref.read(tenantDatabaseManagerProvider).openTenant(tenantId);
   await activeTenant.activateVerifiedTenant(
     tenantId,
     expectedSessionRevision: sessionRevision,
+    prepare: () async {
+      await ref.read(tenantDatabaseManagerProvider).openTenant(tenantId);
+    },
   );
 });
 
