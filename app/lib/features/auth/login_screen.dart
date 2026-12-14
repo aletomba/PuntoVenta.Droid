@@ -41,7 +41,9 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
       if (!mounted || tokens == null) {
         return;
       }
+      ref.invalidate(authSessionProvider);
 
+      ref.invalidate(authSessionProvider);
       final messenger = ScaffoldMessenger.of(context);
       context.go('/');
       messenger.showSnackBar(

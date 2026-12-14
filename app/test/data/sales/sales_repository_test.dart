@@ -1,6 +1,9 @@
-﻿import 'package:drift/native.dart';
+﻿import 'dart:async';
+
+import 'package:drift/native.dart';
 import 'package:drift/drift.dart' show Value;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:punto_venta/core/tenant_operation_coordinator.dart';
 import 'package:punto_venta/data/local/app_database.dart';
 import 'package:punto_venta/data/products/products_repository.dart';
 import 'package:punto_venta/data/sales/sales_repository.dart';
@@ -186,6 +189,96 @@ void main() {
       throwsA(isA<SaleValidationException>()),
     );
     expect(await database.select(database.sales).get(), isEmpty);
+  });
+
+  test('only an admin can void a sale and restores stock', () async {
+    final product = await productsRepository.create(
+      barcode: '779000000001',
+      name: 'Yerba',
+      priceCents: 1250,
+      stock: 3,
+    );
+    final saleId = await salesRepository.createSale(
+      cart: CartState(
+        items: [
+          CartItem(
+            id: 'product-line',
+            productId: product.id,
+            description: product.name,
+            unitPriceCents: product.priceCents,
+            quantity: 2,
+            product: product,
+          ),
+        ],
+      ),
+      paymentMethod: 'cash',
+    );
+
+    await expectLater(
+      salesRepository.voidSale(
+        saleId: saleId,
+        actorUserId: 'cashier-user',
+        actorRole: SaleActorRole.cashier,
+        reason: 'Reembolso',
+      ),
+      throwsA(isA<SaleAuthorizationException>()),
+    );
+
+    final voidedSale = await salesRepository.voidSale(
+      saleId: saleId,
+      actorUserId: 'admin-user',
+      actorRole: SaleActorRole.admin,
+      reason: 'Error de carga',
+    );
+    final updatedProduct = await (database.select(
+      database.products,
+    )..where((candidate) => candidate.id.equals(product.id))).getSingle();
+
+    expect(voidedSale.status, 'voided');
+    expect(voidedSale.voidedByUserId, 'admin-user');
+    expect(voidedSale.voidReason, 'Error de carga');
+    expect(updatedProduct.stock, 3);
+  });
+
+  test('void waits for tenant operations before a tenant switch', () async {
+    const tenantA = 'tenant-a';
+    const tenantB = 'tenant-b';
+    final coordinator = TenantOperationCoordinator();
+    final activeStarted = Completer<void>();
+    final finishActive = Completer<void>();
+    var activeTenantId = tenantA;
+
+    final repository = SalesRepository(
+      database,
+      tenantId: tenantA,
+      operationCoordinator: coordinator,
+    );
+    final activeOperation = coordinator.run(tenantA, () async {
+      activeStarted.complete();
+      await finishActive.future;
+    });
+    await activeStarted.future;
+
+    final switchFuture = coordinator.switchTenant(
+      currentTenantId: () => activeTenantId,
+      targetTenantId: tenantB,
+      activate: () => activeTenantId = tenantB,
+    );
+    await Future<void>.delayed(Duration.zero);
+    final voidFuture = repository.voidSale(
+      saleId: 'missing-sale',
+      actorUserId: 'admin-user',
+      actorRole: SaleActorRole.admin,
+      reason: 'Prueba',
+    );
+
+    finishActive.complete();
+    await activeOperation;
+    await switchFuture;
+    await expectLater(
+      voidFuture,
+      throwsA(isA<TenantOperationCancelledException>()),
+    );
   });
 
   test('rejects duplicate product barcodes locally', () async {

@@ -16,6 +16,24 @@ class SaleValidationException implements Exception {
   String toString() => message;
 }
 
+class SaleDetails {
+  const SaleDetails({required this.sale, required this.items});
+
+  final Sale sale;
+  final List<SaleItem> items;
+}
+
+class SaleAuthorizationException implements Exception {
+  const SaleAuthorizationException(this.message);
+
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
+enum SaleActorRole { admin, cashier }
+
 class SalesRepository {
   SalesRepository(this._database, {this._tenantId, this._operationCoordinator});
 
@@ -157,6 +175,147 @@ class SalesRepository {
 
     return saleId;
   }
+
+  Future<Sale> voidSale({
+    required String saleId,
+    required String actorUserId,
+    required SaleActorRole actorRole,
+    required String reason,
+  }) {
+    final coordinator = _operationCoordinator;
+    final tenantId = _tenantId;
+    if (coordinator == null || tenantId == null) {
+      return _voidSale(
+        saleId: saleId,
+        actorUserId: actorUserId,
+        actorRole: actorRole,
+        reason: reason,
+      );
+    }
+    return coordinator.run(
+      tenantId,
+      () => _voidSale(
+        saleId: saleId,
+        actorUserId: actorUserId,
+        actorRole: actorRole,
+        reason: reason,
+      ),
+    );
+  }
+
+  Future<Sale> _voidSale({
+    required String saleId,
+    required String actorUserId,
+    required SaleActorRole actorRole,
+    required String reason,
+  }) async {
+    if (actorRole != SaleActorRole.admin) {
+      throw const SaleAuthorizationException('Solo Admin puede anular ventas.');
+    }
+
+    final normalizedReason = reason.trim();
+    if (actorUserId.trim().isEmpty ||
+        normalizedReason.isEmpty ||
+        normalizedReason.length > 500) {
+      throw const SaleValidationException(
+        'El usuario y el motivo de anulación son obligatorios.',
+      );
+    }
+
+    final now = DateTime.now().toUtc();
+    return _database.transaction(() async {
+      final sale = await (_database.select(
+        _database.sales,
+      )..where((candidate) => candidate.id.equals(saleId))).getSingleOrNull();
+      if (sale == null) {
+        throw const SaleValidationException('La venta no existe.');
+      }
+      if (sale.status == 'voided') {
+        return sale;
+      }
+      if (sale.status != 'active') {
+        throw const SaleValidationException(
+          'La venta no se puede anular en su estado actual.',
+        );
+      }
+
+      final items = await (_database.select(
+        _database.saleItems,
+      )..where((item) => item.saleId.equals(saleId))).get();
+      final quantitiesByProduct = <String, int>{};
+      for (final item in items) {
+        final productId = item.productId;
+        if (productId != null) {
+          quantitiesByProduct.update(
+            productId,
+            (quantity) => quantity + item.quantity,
+            ifAbsent: () => item.quantity,
+          );
+        }
+      }
+
+      for (final entry in quantitiesByProduct.entries) {
+        final product =
+            await (_database.select(_database.products)
+                  ..where((candidate) => candidate.id.equals(entry.key)))
+                .getSingleOrNull();
+        if (product == null) {
+          throw const SaleValidationException(
+            'No se encontró un producto de la venta.',
+          );
+        }
+        await (_database.update(
+          _database.products,
+        )..where((candidate) => candidate.id.equals(entry.key))).write(
+          ProductsCompanion(
+            stock: Value(product.stock + entry.value),
+            updatedAt: Value(now),
+          ),
+        );
+      }
+
+      await (_database.update(
+        _database.sales,
+      )..where((candidate) => candidate.id.equals(saleId))).write(
+        SalesCompanion(
+          status: const Value('voided'),
+          voidedAt: Value(now),
+          voidedByUserId: Value(actorUserId.trim()),
+          voidReason: Value(normalizedReason),
+          synced: const Value(false),
+        ),
+      );
+      return (_database.select(
+        _database.sales,
+      )..where((candidate) => candidate.id.equals(saleId))).getSingle();
+    });
+  }
+
+  Stream<List<Sale>> watchSales() {
+    return (_database.select(
+      _database.sales,
+    )..orderBy([(sale) => OrderingTerm.desc(sale.date)])).watch();
+  }
+
+  Stream<List<Sale>> watchSalesForUser(String userId) {
+    return (_database.select(_database.sales)
+          ..where((sale) => sale.userId.equals(userId))
+          ..orderBy([(sale) => OrderingTerm.desc(sale.date)]))
+        .watch();
+  }
+
+  Future<SaleDetails?> getSaleDetails(String saleId) async {
+    final sale = await (_database.select(
+      _database.sales,
+    )..where((candidate) => candidate.id.equals(saleId))).getSingleOrNull();
+    if (sale == null) {
+      return null;
+    }
+    final items = await (_database.select(
+      _database.saleItems,
+    )..where((item) => item.saleId.equals(saleId))).get();
+    return SaleDetails(sale: sale, items: items);
+  }
 }
 
 final salesRepositoryProvider = Provider<SalesRepository>((ref) {
@@ -165,4 +324,11 @@ final salesRepositoryProvider = Provider<SalesRepository>((ref) {
     tenantId: ref.watch(activeTenantIdProvider),
     operationCoordinator: ref.watch(tenantOperationCoordinatorProvider),
   );
+});
+
+final saleDetailsProvider = FutureProvider.family<SaleDetails?, String>((
+  ref,
+  saleId,
+) {
+  return ref.watch(salesRepositoryProvider).getSaleDetails(saleId);
 });
