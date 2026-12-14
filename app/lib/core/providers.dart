@@ -58,15 +58,27 @@ final authRepositoryProvider = Provider<AuthRepository>((ref) {
 });
 
 class ActiveTenantIdNotifier extends Notifier<String?> {
+  int _sessionRevision = 0;
+
   @override
   String? build() => null;
 
-  Future<void> activateVerifiedTenant(String tenantId) async {
+  int get sessionRevision => _sessionRevision;
+
+  Future<void> activateVerifiedTenant(
+    String tenantId, {
+    int? expectedSessionRevision,
+  }) async {
     final normalizedId = normalizeTenantId(tenantId);
     ref.read(tenantDatabaseManagerProvider).databaseForTenant(normalizedId);
-    await ref
-        .read(tenantOperationCoordinatorProvider)
-        .switchTenant(state, () => state = normalizedId);
+    await ref.read(tenantOperationCoordinatorProvider).switchTenant(state, () {
+      if (expectedSessionRevision != null &&
+          expectedSessionRevision != _sessionRevision) {
+        return;
+      }
+      state = normalizedId;
+      _sessionRevision++;
+    });
   }
 
   Future<bool> commitTenantSession(
@@ -82,6 +94,7 @@ class ActiveTenantIdNotifier extends Notifier<String?> {
         saved = await persist();
         if (saved) {
           state = normalizedId;
+          _sessionRevision++;
         }
       },
     );
@@ -95,16 +108,22 @@ final activeTenantIdProvider =
     );
 
 final tenantBootstrapProvider = FutureProvider<void>((ref) async {
+  final activeTenant = ref.read(activeTenantIdProvider.notifier);
+  final sessionRevision = activeTenant.sessionRevision;
   final tokens = await ref.watch(authRepositoryProvider).loadSavedTokens();
+  if (activeTenant.sessionRevision != sessionRevision) {
+    return;
+  }
   final tenantId = tokens?.tenantId;
   if (tenantId == null) {
     return;
   }
 
   await ref.read(tenantDatabaseManagerProvider).openTenant(tenantId);
-  await ref
-      .read(activeTenantIdProvider.notifier)
-      .activateVerifiedTenant(tenantId);
+  await activeTenant.activateVerifiedTenant(
+    tenantId,
+    expectedSessionRevision: sessionRevision,
+  );
 });
 
 final appDatabaseProvider = Provider<AppDatabase>((ref) {
