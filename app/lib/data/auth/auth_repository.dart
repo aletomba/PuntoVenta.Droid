@@ -3,10 +3,9 @@ import 'dart:convert';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
-import '../../core/providers.dart';
+import '../../core/tenant_id.dart';
 
 class AuthException implements Exception {
   const AuthException(this.message);
@@ -22,6 +21,7 @@ class AuthTokens {
     required this.accessToken,
     required this.refreshToken,
     required this.expiresAt,
+    this.tenantId,
   });
 
   factory AuthTokens.fromJson(Object? json) {
@@ -32,6 +32,7 @@ class AuthTokens {
     final accessToken = json['accessToken'];
     final refreshToken = json['refreshToken'];
     final expiresAtValue = json['expiresAt'];
+    final tenantIdValue = json['tenantId'];
     final expiresAt = expiresAtValue is String
         ? DateTime.tryParse(expiresAtValue)
         : null;
@@ -39,7 +40,9 @@ class AuthTokens {
         accessToken.trim().isEmpty ||
         refreshToken is! String ||
         refreshToken.trim().isEmpty ||
-        expiresAt == null) {
+        expiresAt == null ||
+        (tenantIdValue != null &&
+            (tenantIdValue is! String || !isValidTenantId(tenantIdValue)))) {
       throw const AuthException('La respuesta de autenticación no es válida.');
     }
 
@@ -47,18 +50,33 @@ class AuthTokens {
       accessToken: accessToken,
       refreshToken: refreshToken,
       expiresAt: expiresAt.toUtc(),
+      tenantId: tenantIdValue as String?,
     );
   }
 
   final String accessToken;
   final String refreshToken;
   final DateTime expiresAt;
+  final String? tenantId;
 
-  Map<String, Object> toJson() => {
-    'accessToken': accessToken,
-    'refreshToken': refreshToken,
-    'expiresAt': expiresAt.toUtc().toIso8601String(),
-  };
+  AuthTokens withTenantId(String value) => AuthTokens(
+    accessToken: accessToken,
+    refreshToken: refreshToken,
+    expiresAt: expiresAt,
+    tenantId: normalizeTenantId(value),
+  );
+
+  Map<String, Object> toJson() {
+    final json = <String, Object>{
+      'accessToken': accessToken,
+      'refreshToken': refreshToken,
+      'expiresAt': expiresAt.toUtc().toIso8601String(),
+    };
+    if (tenantId != null) {
+      json['tenantId'] = tenantId!;
+    }
+    return json;
+  }
 }
 
 abstract interface class AuthTokenStore {
@@ -480,10 +498,20 @@ class _AuthAttemptState {
 }
 
 class AuthRepository {
-  AuthRepository(this._client, this._tokenStore);
+  AuthRepository(
+    this._client,
+    this._tokenStore, {
+    Future<void> Function(String tenantId)? prepareTenant,
+    Future<bool> Function(String tenantId, Future<bool> Function() persist)?
+    commitTenantSession,
+  }) : _prepareTenant = prepareTenant ?? _prepareNothing,
+       _commitTenantSession = commitTenantSession ?? _commitWithoutActivation;
 
   final Dio _client;
   final AuthTokenStore _tokenStore;
+  final Future<void> Function(String tenantId) _prepareTenant;
+  final Future<bool> Function(String tenantId, Future<bool> Function() persist)
+  _commitTenantSession;
   int _nextLoginAttempt = 0;
   int _currentLoginAttempt = 0;
   Future<void> _attemptRegistrationQueue = Future<void>.value();
@@ -511,17 +539,68 @@ class AuthRepository {
       throw _loginException(error);
     }
 
-    final tokens = AuthTokens.fromJson(response.data);
+    final responseTokens = AuthTokens.fromJson(response.data);
+    final tenantId = await _loadTenantId(responseTokens.accessToken);
+    if (loginAttempt != _currentLoginAttempt) {
+      return null;
+    }
+    try {
+      await _prepareTenant(tenantId);
+    } catch (error) {
+      throw AuthException(
+        'No se pudo preparar la base local del comercio: $error',
+      );
+    }
+    if (loginAttempt != _currentLoginAttempt) {
+      return null;
+    }
+
+    final tokens = responseTokens.withTenantId(tenantId);
     final isCurrentAttempt = await _saveTokensIfCurrent(
       loginAttempt,
       tokenAttemptId,
       tokens,
+      tenantId,
     );
     if (!isCurrentAttempt || loginAttempt != _currentLoginAttempt) {
       return null;
     }
     return tokens;
   }
+
+  Future<AuthTokens?> loadSavedTokens() => _tokenStore.load();
+
+  Future<String> _loadTenantId(String accessToken) async {
+    late final Response<Object?> response;
+    try {
+      response = await _client.get<Object?>(
+        '/auth/session',
+        options: Options(headers: {'Authorization': 'Bearer $accessToken'}),
+      );
+    } on DioException catch (error) {
+      if (error.response?.statusCode == 401) {
+        throw const AuthException(
+          'La sesión no tiene un comercio válido. Inicia sesión nuevamente.',
+        );
+      }
+      throw _loginException(error);
+    }
+
+    final data = response.data;
+    final tenantId = data is Map<String, dynamic> ? data['tenantId'] : null;
+    if (tenantId is! String || !isValidTenantId(tenantId)) {
+      throw const AuthException(
+        'La API no devolvió un identificador de comercio válido.',
+      );
+    }
+    return tenantId.toLowerCase();
+  }
+
+  static Future<void> _prepareNothing(String _) async {}
+  static Future<bool> _commitWithoutActivation(
+    String _,
+    Future<bool> Function() persist,
+  ) => persist();
 
   Future<int> _registerAttempt() async {
     final previousRegistration = _attemptRegistrationQueue;
@@ -541,6 +620,7 @@ class AuthRepository {
     int loginAttempt,
     int tokenAttemptId,
     AuthTokens tokens,
+    String tenantId,
   ) async {
     final previousWrite = _tokenWriteQueue;
     final completedWrite = Completer<void>();
@@ -554,12 +634,14 @@ class AuthRepository {
         return false;
       }
 
-      final saved = await _tokenStore.saveIfCurrent(
-        tokens,
-        tokenAttemptId,
-        () => loginAttempt == _currentLoginAttempt,
-      );
-      return saved && loginAttempt == _currentLoginAttempt;
+      return await _commitTenantSession(tenantId, () async {
+        final saved = await _tokenStore.saveIfCurrent(
+          tokens,
+          tokenAttemptId,
+          () => loginAttempt == _currentLoginAttempt,
+        );
+        return saved && loginAttempt == _currentLoginAttempt;
+      });
     } finally {
       completedWrite.complete();
     }
@@ -587,12 +669,3 @@ class AuthRepository {
     );
   }
 }
-
-final authRepositoryProvider = Provider<AuthRepository>((ref) {
-  return AuthRepository(
-    ref.watch(apiClientProvider),
-    SecureAuthTokenStore(
-      FlutterSecureAuthTokenStorage(ref.watch(secureStorageProvider)),
-    ),
-  );
-});

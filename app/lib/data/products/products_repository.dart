@@ -3,20 +3,24 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../core/providers.dart';
+import '../../core/tenant_operation_coordinator.dart';
 import '../local/app_database.dart';
 
 class ProductsRepository {
-  ProductsRepository(this._db);
+  ProductsRepository(this._db, {this._tenantId, this._operationCoordinator});
 
   final AppDatabase _db;
+  final String? _tenantId;
+  final TenantOperationCoordinator? _operationCoordinator;
   final _uuid = const Uuid();
 
-  Future<List<Product>> list() {
-    return (_db.select(_db.products)
-          ..where((tbl) => tbl.isDeleted.equals(false))
-          ..orderBy([(tbl) => OrderingTerm.asc(tbl.name)]))
-        .get();
-  }
+  Future<List<Product>> list() => _run(
+    () =>
+        (_db.select(_db.products)
+              ..where((tbl) => tbl.isDeleted.equals(false))
+              ..orderBy([(tbl) => OrderingTerm.asc(tbl.name)]))
+            .get(),
+  );
 
   Stream<List<Product>> watchAll() {
     return (_db.select(_db.products)
@@ -25,12 +29,14 @@ class ProductsRepository {
         .watch();
   }
 
-  Future<Product?> findByBarcode(String barcode) {
-    return (_db.select(_db.products)..where(
-          (tbl) => tbl.barcode.equals(barcode) & tbl.isDeleted.equals(false),
-        ))
-        .getSingleOrNull();
-  }
+  Future<Product?> findByBarcode(String barcode) => _run(
+    () =>
+        (_db.select(_db.products)..where(
+              (tbl) =>
+                  tbl.barcode.equals(barcode) & tbl.isDeleted.equals(false),
+            ))
+            .getSingleOrNull(),
+  );
 
   Future<void> upsert({
     String? id,
@@ -38,7 +44,7 @@ class ProductsRepository {
     required String name,
     required int priceCents,
     required int stock,
-  }) async {
+  }) => _run(() async {
     final now = DateTime.now().toUtc();
     final productId = id ?? _uuid.v4();
     final normalizedBarcode = barcode?.trim().isEmpty == true
@@ -58,14 +64,14 @@ class ProductsRepository {
             isDeleted: const Value(false),
           ),
         );
-  }
+  });
 
   Future<Product> create({
     String? barcode,
     required String name,
     required int priceCents,
     required int stock,
-  }) async {
+  }) => _run(() async {
     final normalizedName = name.trim();
     if (normalizedName.isEmpty || normalizedName.length > 200) {
       throw const FormatException(
@@ -106,21 +112,34 @@ class ProductsRepository {
     return (_db.select(
       _db.products,
     )..where((tbl) => tbl.id.equals(id))).getSingle();
-  }
+  });
 
-  Future<void> softDelete(String id) async {
+  Future<void> softDelete(String id) => _run(() async {
     await (_db.update(_db.products)..where((tbl) => tbl.id.equals(id))).write(
       ProductsCompanion(
         isDeleted: const Value(true),
         updatedAt: Value(DateTime.now().toUtc()),
       ),
     );
+  });
+
+  Future<T> _run<T>(Future<T> Function() operation) {
+    final coordinator = _operationCoordinator;
+    final tenantId = _tenantId;
+    if (coordinator == null || tenantId == null) {
+      return operation();
+    }
+    return coordinator.run(tenantId, operation);
   }
 }
 
 final productsRepositoryProvider = Provider<ProductsRepository>((ref) {
   final db = ref.watch(appDatabaseProvider);
-  return ProductsRepository(db);
+  return ProductsRepository(
+    db,
+    tenantId: ref.watch(activeTenantIdProvider),
+    operationCoordinator: ref.watch(tenantOperationCoordinatorProvider),
+  );
 });
 
 final productsListProvider = StreamProvider<List<Product>>((ref) {
