@@ -57,6 +57,10 @@ final authRepositoryProvider = Provider<AuthRepository>((ref) {
   );
 });
 
+final authSessionProvider = FutureProvider<AuthSession?>((ref) {
+  return ref.watch(authRepositoryProvider).currentSession();
+});
+
 class ActiveTenantIdNotifier extends Notifier<String?> {
   int _sessionRevision = 0;
 

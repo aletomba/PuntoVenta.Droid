@@ -649,6 +649,37 @@ void main() {
 
     expect(loaded?.accessToken, 'new-token');
   });
+
+  test(
+    'reads the Admin role and user id from the stored access token',
+    () async {
+      tokenStore.savedTokens = AuthTokens(
+        accessToken: _tokenWithClaims({'sub': 'admin-user', 'role': 'Admin'}),
+        refreshToken: 'refresh-token',
+        expiresAt: DateTime.now().toUtc().add(const Duration(minutes: 5)),
+      );
+
+      final session = await repository.currentSession();
+
+      expect(session?.userId, 'admin-user');
+      expect(session?.role, AuthRole.admin);
+    },
+  );
+
+  test('does not expose a session after the access token expires', () async {
+    tokenStore.savedTokens = AuthTokens(
+      accessToken: _tokenWithClaims({'sub': 'admin-user', 'role': 'Admin'}),
+      refreshToken: 'refresh-token',
+      expiresAt: DateTime.now().toUtc().subtract(const Duration(seconds: 1)),
+    );
+
+    expect(await repository.currentSession(), isNull);
+  });
+}
+
+String _tokenWithClaims(Map<String, Object> claims) {
+  final payload = base64Url.encode(utf8.encode(jsonEncode(claims)));
+  return 'header.$payload.signature';
 }
 
 class _MemoryAuthTokenStore implements AuthTokenStore {
