@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import 'providers.dart';
 import '../features/auth/login_screen.dart';
 import '../features/products/product_form_screen.dart';
 import '../features/products/products_list_screen.dart';
@@ -14,6 +15,20 @@ import '../features/scanner/scanner_screen.dart';
 
 final routerProvider = Provider<GoRouter>((ref) {
   final router = GoRouter(
+    redirect: (context, state) {
+      final path = state.matchedLocation;
+      final requiresTenant =
+          path.startsWith('/sales') || path.startsWith('/products');
+      if (!requiresTenant) {
+        return null;
+      }
+
+      final bootstrap = ref.read(tenantBootstrapProvider);
+      if (bootstrap.isLoading || ref.read(activeTenantIdProvider) == null) {
+        return '/';
+      }
+      return null;
+    },
     routes: [
       GoRoute(path: '/', builder: (context, state) => const HomeScreen()),
       GoRoute(path: '/login', builder: (context, state) => const LoginScreen()),
@@ -74,6 +89,14 @@ class PuntoVentaApp extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    ref.listen(activeTenantIdProvider, (previousTenantId, tenantId) {
+      if (previousTenantId != null &&
+          tenantId != null &&
+          previousTenantId != tenantId) {
+        ref.read(routerProvider).go('/');
+      }
+    });
+
     return MaterialApp.router(
       title: 'Punto de Venta',
       theme: ThemeData(
@@ -85,7 +108,7 @@ class PuntoVentaApp extends ConsumerWidget {
   }
 }
 
-class HomeScreen extends StatelessWidget {
+class HomeScreen extends ConsumerWidget {
   const HomeScreen({super.key});
 
   Future<void> _openScanner(BuildContext context) async {
@@ -99,15 +122,21 @@ class HomeScreen extends StatelessWidget {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final bootstrap = ref.watch(tenantBootstrapProvider);
+    final tenantId = ref.watch(activeTenantIdProvider);
+    final hasTenant = tenantId != null;
+
     return Scaffold(
       appBar: AppBar(
         title: const Text('Punto de Venta'),
         actions: [
           IconButton(
-            tooltip: 'Iniciar sesión',
-            onPressed: () => context.push('/login'),
-            icon: const Icon(Icons.login),
+            tooltip: hasTenant ? 'Cambiar comercio' : 'Iniciar sesión',
+            onPressed: bootstrap.isLoading
+                ? null
+                : () => context.push('/login'),
+            icon: Icon(hasTenant ? Icons.swap_horiz : Icons.login),
           ),
         ],
       ),
@@ -116,7 +145,7 @@ class HomeScreen extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             FilledButton.icon(
-              onPressed: () => context.push('/sales/new'),
+              onPressed: hasTenant ? () => context.push('/sales/new') : null,
               icon: const Icon(Icons.point_of_sale),
               label: const Text('Nueva venta'),
             ),
@@ -128,7 +157,7 @@ class HomeScreen extends StatelessWidget {
             ),
             const SizedBox(height: 12),
             OutlinedButton.icon(
-              onPressed: () => context.push('/products'),
+              onPressed: hasTenant ? () => context.push('/products') : null,
               icon: const Icon(Icons.inventory_2_outlined),
               label: const Text('Productos'),
             ),
@@ -145,6 +174,27 @@ class HomeScreen extends StatelessWidget {
               label: const Text('Cierre de caja'),
             ),
             const SizedBox(height: 16),
+            if (hasTenant)
+              Text('Comercio verificado: $tenantId')
+            else if (bootstrap.isLoading)
+              const CircularProgressIndicator()
+            else if (bootstrap.hasError) ...[
+              const Text(
+                'No se pudo restaurar la sesión del comercio. '
+                'Los datos antiguos siguen aislados.',
+                textAlign: TextAlign.center,
+              ),
+              TextButton(
+                onPressed: () => ref.invalidate(tenantBootstrapProvider),
+                child: const Text('Reintentar'),
+              ),
+            ] else
+              const Text(
+                'Inicia sesión con conexión para seleccionar un comercio. '
+                'Los datos antiguos permanecen aislados.',
+                textAlign: TextAlign.center,
+              ),
+            const SizedBox(height: 8),
             const Text('Base de la aplicación lista'),
           ],
         ),

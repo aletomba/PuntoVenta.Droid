@@ -3,6 +3,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../core/money.dart';
+import '../../core/providers.dart';
+import '../../core/tenant_operation_coordinator.dart';
 import '../../data/sales/sales_repository.dart';
 import 'cart_provider.dart';
 import 'ticket_service.dart';
@@ -26,24 +28,47 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
   String _paymentMethod = 'cash';
   bool _saving = false;
   final _ticketService = TicketService();
+  late final String _tenantId;
+  late final SalesRepository _salesRepository;
+
+  @override
+  void initState() {
+    super.initState();
+    _tenantId = ref.read(activeTenantIdProvider)!;
+    _salesRepository = ref.read(salesRepositoryProvider);
+  }
+
+  bool get _isTenantActive => ref.read(activeTenantIdProvider) == _tenantId;
 
   Future<void> _confirmSale() async {
     final cart = ref.read(cartProvider);
-    if (_saving || cart.items.isEmpty) {
+    if (_saving || cart.items.isEmpty || !_isTenantActive) {
       return;
     }
 
     setState(() => _saving = true);
     late final String saleId;
     try {
-      saleId = await ref
-          .read(salesRepositoryProvider)
-          .createSale(cart: cart, paymentMethod: _paymentMethod);
+      saleId = await _salesRepository.createSale(
+        cart: cart,
+        paymentMethod: _paymentMethod,
+      );
     } on SaleValidationException catch (error) {
       if (mounted) {
         ScaffoldMessenger.of(
           context,
         ).showSnackBar(SnackBar(content: Text(error.message)));
+      }
+      return;
+    } on TenantOperationCancelledException {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Se canceló porque cambió el comercio; no se guardó la venta.',
+            ),
+          ),
+        );
       }
       return;
     } finally {
@@ -52,10 +77,10 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
       }
     }
 
-    ref.read(cartProvider.notifier).clear();
-    if (!mounted) {
+    if (!mounted || !_isTenantActive) {
       return;
     }
+    ref.read(cartProvider.notifier).clear();
 
     final shouldShare = await showDialog<bool>(
       context: context,
@@ -74,7 +99,7 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
         ],
       ),
     );
-    if (!mounted) {
+    if (!mounted || !_isTenantActive) {
       return;
     }
 
@@ -92,7 +117,7 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
       }
     }
 
-    if (mounted) {
+    if (mounted && _isTenantActive) {
       context.go('/');
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(

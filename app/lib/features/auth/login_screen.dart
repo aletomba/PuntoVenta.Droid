@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../core/providers.dart';
 import '../../data/auth/auth_repository.dart';
 
 class LoginScreen extends ConsumerStatefulWidget {
@@ -31,13 +32,13 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
 
     setState(() => _isSubmitting = true);
     try {
-      await ref
+      final tokens = await ref
           .read(authRepositoryProvider)
           .login(
             email: _emailController.text,
             password: _passwordController.text,
           );
-      if (!mounted) {
+      if (!mounted || tokens == null) {
         return;
       }
 
