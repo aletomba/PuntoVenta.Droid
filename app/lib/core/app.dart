@@ -8,6 +8,7 @@ import '../features/products/product_form_screen.dart';
 import '../features/products/products_list_screen.dart';
 import '../features/sales/checkout_screen.dart';
 import '../features/sales/new_sale_screen.dart';
+import '../features/sales/sale_detail_screen.dart';
 import '../features/scanner/scanner_screen.dart';
 
 final routerProvider = Provider<GoRouter>((ref) {
@@ -36,6 +37,13 @@ final routerProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: '/sales/checkout',
         builder: (context, state) => const CheckoutScreen(),
+      ),
+      GoRoute(
+        path: '/sales/detail/:id',
+        builder: (context, state) {
+          final saleId = state.pathParameters['id']!;
+          return SaleDetailScreen(saleId: saleId);
+        },
       ),
       GoRoute(
         path: '/sales/scan',
