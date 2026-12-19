@@ -3,8 +3,13 @@ import { createServer } from 'node:http';
 const host = process.env.MOCK_HOST ?? '127.0.0.1';
 const port = Number(process.env.MOCK_PORT ?? 4010);
 const tenantId = 'c3e6620a-7fd0-43eb-9fc9-a6de068304d9';
+const mockAccessToken = [
+  Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url'),
+  Buffer.from(JSON.stringify({ sub: 'mock-admin', role: 'Admin' })).toString('base64url'),
+  'mock-signature',
+].join('.');
 const sessionTenants = new Map([
-  ['Bearer mock-access-token', tenantId],
+  [`Bearer ${mockAccessToken}`, tenantId],
   ['Bearer mock-access-token-no-tenant', null],
   ['Bearer mock-access-token-invalid-tenant', 'not-a-guid'],
 ]);
@@ -54,7 +59,7 @@ const server = createServer((request, response) => {
 
   if (method === 'POST' && url.pathname === '/auth/login') {
     respond(response, 200, {
-      accessToken: 'mock-access-token',
+      accessToken: mockAccessToken,
       refreshToken: 'mock-refresh-token',
       expiresAt: new Date(Date.now() + 15 * 60_000).toISOString(),
     });
@@ -63,7 +68,7 @@ const server = createServer((request, response) => {
 
   if (method === 'POST' && url.pathname === '/auth/refresh') {
     respond(response, 200, {
-      accessToken: 'mock-access-token',
+      accessToken: mockAccessToken,
       refreshToken: 'mock-refresh-token',
       expiresAt: new Date(Date.now() + 15 * 60_000).toISOString(),
     });

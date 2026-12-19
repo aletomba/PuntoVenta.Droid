@@ -1,4 +1,5 @@
 import 'package:drift/native.dart';
+import 'package:drift/drift.dart' show Value;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -9,6 +10,7 @@ import 'package:punto_venta/data/sales/sales_repository.dart';
 import 'package:punto_venta/features/sales/cart_provider.dart';
 import 'package:punto_venta/features/sales/sale_detail_screen.dart';
 import 'package:punto_venta/features/sales/cash_close_screen.dart';
+import 'package:punto_venta/features/sales/sales_history_screen.dart';
 
 void main() {
   testWidgets(
@@ -147,6 +149,81 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Total del día'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await database.close();
+  });
+
+  testWidgets('unknown session cannot see any history sales', (tester) async {
+    final database = AppDatabase.forTesting(NativeDatabase.memory());
+    await (database
+        .into(database.sales)
+        .insert(
+          SalesCompanion.insert(
+            id: 'hidden-sale',
+            userId: const Value('cashier-user'),
+            date: DateTime.utc(2026, 1, 1),
+            totalCents: 100,
+            paymentMethod: 'cash',
+            status: 'active',
+          ),
+        ));
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          appDatabaseProvider.overrideWithValue(database),
+          authSessionProvider.overrideWith(
+            (ref) async => const AuthSession(
+              userId: 'unknown-user',
+              role: AuthRole.unknown,
+            ),
+          ),
+        ],
+        child: const MaterialApp(home: SalesHistoryScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('No hay ventas registradas.'), findsOneWidget);
+    expect(find.textContaining('hidden-sale'), findsNothing);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await database.close();
+  });
+
+  testWidgets('cashier cannot open another cashier sale detail', (
+    tester,
+  ) async {
+    final database = AppDatabase.forTesting(NativeDatabase.memory());
+    await (database
+        .into(database.sales)
+        .insert(
+          SalesCompanion.insert(
+            id: 'other-sale',
+            userId: const Value('other-user'),
+            date: DateTime.utc(2026, 1, 1),
+            totalCents: 100,
+            paymentMethod: 'cash',
+            status: 'active',
+          ),
+        ));
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          appDatabaseProvider.overrideWithValue(database),
+          authSessionProvider.overrideWith(
+            (ref) async => const AuthSession(
+              userId: 'cashier-user',
+              role: AuthRole.cashier,
+            ),
+          ),
+        ],
+        child: const MaterialApp(home: SaleDetailScreen(saleId: 'other-sale')),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('La venta no existe.'), findsOneWidget);
 
     await tester.pumpWidget(const SizedBox.shrink());
     await database.close();

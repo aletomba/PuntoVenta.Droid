@@ -5,6 +5,7 @@ import 'package:go_router/go_router.dart';
 import '../../core/money.dart';
 import '../../core/providers.dart';
 import '../../core/tenant_operation_coordinator.dart';
+import '../../data/auth/auth_repository.dart';
 import '../../data/sales/sales_repository.dart';
 import 'cart_provider.dart';
 import 'ticket_service.dart';
@@ -50,10 +51,17 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
     late final String saleId;
     try {
       final session = await ref.read(authSessionProvider.future);
+      if (session == null ||
+          (session.role != AuthRole.admin &&
+              session.role != AuthRole.cashier)) {
+        throw const SaleValidationException(
+          'La sesión venció o no tiene un usuario válido.',
+        );
+      }
       saleId = await _salesRepository.createSale(
         cart: cart,
         paymentMethod: _paymentMethod,
-        userId: session?.userId,
+        userId: session.userId,
       );
     } on SaleValidationException catch (error) {
       if (mounted) {

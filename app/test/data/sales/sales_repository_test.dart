@@ -341,6 +341,34 @@ void main() {
     expect(cashierSales.map((sale) => sale.id), ['cashier-sale']);
   });
 
+  test('cashier cannot load another user sale detail', () async {
+    await database.batch((batch) {
+      batch.insertAll(database.sales, [
+        SalesCompanion.insert(
+          id: 'cashier-sale',
+          userId: const Value('cashier-user'),
+          date: DateTime.utc(2026, 1, 2),
+          totalCents: 100,
+          paymentMethod: 'cash',
+          status: 'active',
+        ),
+        SalesCompanion.insert(
+          id: 'other-sale',
+          userId: const Value('other-user'),
+          date: DateTime.utc(2026, 1, 1),
+          totalCents: 200,
+          paymentMethod: 'cash',
+          status: 'active',
+        ),
+      ]);
+    });
+
+    expect(
+      await salesRepository.getSaleDetailsForUser('other-sale', 'cashier-user'),
+      isNull,
+    );
+  });
+
   test('void waits for tenant operations before a tenant switch', () async {
     const tenantA = 'tenant-a';
     const tenantB = 'tenant-b';

@@ -121,6 +121,17 @@ class SalesRepository {
     return SaleDetails(sale: sale, items: items);
   }
 
+  Future<SaleDetails?> getSaleDetailsForUser(
+    String saleId,
+    String userId,
+  ) async {
+    final details = await getSaleDetails(saleId);
+    if (details?.sale.userId != userId) {
+      return null;
+    }
+    return details;
+  }
+
   Stream<CashCloseSummary> watchCashClose(DateTime day) {
     return watchSales().map((sales) => CashCloseSummary.fromSales(day, sales));
   }
@@ -383,19 +394,46 @@ final salesRepositoryProvider = Provider<SalesRepository>((ref) {
 });
 
 final salesHistoryProvider = StreamProvider<List<Sale>>((ref) {
-  final session = ref.watch(authSessionProvider).asData?.value;
+  final sessionState = ref.watch(authSessionProvider);
+  if (sessionState.isLoading || sessionState.hasError) {
+    return const Stream<List<Sale>>.empty();
+  }
+  final session = sessionState.asData?.value;
   final repository = ref.watch(salesRepositoryProvider);
   if (session?.role == AuthRole.cashier) {
     return repository.watchSalesForUser(session!.userId);
   }
-  return repository.watchSales();
+  if (session?.role == AuthRole.admin) {
+    return repository.watchSales();
+  }
+  return const Stream<List<Sale>>.empty();
 });
 
 final saleDetailsProvider = FutureProvider.family<SaleDetails?, String>((
   ref,
   saleId,
-) {
-  return ref.watch(salesRepositoryProvider).getSaleDetails(saleId);
+) async {
+  final sessionState = await ref.watch(authSessionProvider.future);
+  if (sessionState == null) {
+    return null;
+  }
+  final repository = ref.watch(salesRepositoryProvider);
+  final details = sessionState.role == AuthRole.cashier
+      ? await repository.getSaleDetailsForUser(saleId, sessionState.userId)
+      : sessionState.role == AuthRole.admin
+      ? await repository.getSaleDetails(saleId)
+      : null;
+  if (details == null) {
+    return null;
+  }
+  if (sessionState.role == AuthRole.cashier &&
+      details.sale.userId != sessionState.userId) {
+    return null;
+  }
+  if (sessionState.role == AuthRole.unknown) {
+    return null;
+  }
+  return details;
 });
 
 final cashCloseSummaryProvider =
