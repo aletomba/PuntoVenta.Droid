@@ -30,6 +30,7 @@ void main() {
           ],
         ),
         paymentMethod: 'cash',
+        userId: 'cashier-user',
       );
 
       await tester.pumpWidget(
@@ -80,6 +81,7 @@ void main() {
         ],
       ),
       paymentMethod: 'cash',
+      userId: 'cashier-user',
     );
 
     await tester.pumpWidget(
