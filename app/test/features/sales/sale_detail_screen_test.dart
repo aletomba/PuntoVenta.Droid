@@ -8,6 +8,7 @@ import 'package:punto_venta/data/local/app_database.dart';
 import 'package:punto_venta/data/sales/sales_repository.dart';
 import 'package:punto_venta/features/sales/cart_provider.dart';
 import 'package:punto_venta/features/sales/sale_detail_screen.dart';
+import 'package:punto_venta/features/sales/cash_close_screen.dart';
 
 void main() {
   testWidgets(
@@ -97,6 +98,55 @@ void main() {
 
     expect(find.text('Anular venta'), findsNothing);
     expect(find.text('Solo Admin puede anular ventas.'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await database.close();
+  });
+
+  testWidgets('Cajero cannot open the cash close screen', (tester) async {
+    final database = AppDatabase.forTesting(NativeDatabase.memory());
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          appDatabaseProvider.overrideWithValue(database),
+          authSessionProvider.overrideWith(
+            (ref) async => const AuthSession(
+              userId: 'cashier-user',
+              role: AuthRole.cashier,
+            ),
+          ),
+        ],
+        child: const MaterialApp(home: CashCloseScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      find.text('Solo Admin puede ver el cierre de caja.'),
+      findsOneWidget,
+    );
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await database.close();
+  });
+
+  testWidgets('Admin can open the cash close screen', (tester) async {
+    final database = AppDatabase.forTesting(NativeDatabase.memory());
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          appDatabaseProvider.overrideWithValue(database),
+          authSessionProvider.overrideWith(
+            (ref) async =>
+                const AuthSession(userId: 'admin-user', role: AuthRole.admin),
+          ),
+        ],
+        child: const MaterialApp(home: CashCloseScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Total del día'), findsOneWidget);
 
     await tester.pumpWidget(const SizedBox.shrink());
     await database.close();

@@ -4,6 +4,7 @@ import 'package:go_router/go_router.dart';
 
 import 'providers.dart';
 import '../features/auth/login_screen.dart';
+import '../data/auth/auth_repository.dart';
 import '../features/products/product_form_screen.dart';
 import '../features/products/products_list_screen.dart';
 import '../features/sales/cash_close_screen.dart';
@@ -15,8 +16,14 @@ import '../features/scanner/scanner_screen.dart';
 
 final routerProvider = Provider<GoRouter>((ref) {
   final router = GoRouter(
-    redirect: (context, state) {
+    redirect: (context, state) async {
       final path = state.matchedLocation;
+      if (path == '/cash-close') {
+        final session = await ref.read(authSessionProvider.future);
+        if (session?.role != AuthRole.admin) {
+          return '/';
+        }
+      }
       final requiresTenant =
           path.startsWith('/sales') || path.startsWith('/products');
       if (!requiresTenant) {
@@ -126,6 +133,7 @@ class HomeScreen extends ConsumerWidget {
     final bootstrap = ref.watch(tenantBootstrapProvider);
     final tenantId = ref.watch(activeTenantIdProvider);
     final hasTenant = tenantId != null;
+    final session = ref.watch(authSessionProvider).asData?.value;
 
     return Scaffold(
       appBar: AppBar(
@@ -168,11 +176,14 @@ class HomeScreen extends ConsumerWidget {
               label: const Text('Historial de ventas'),
             ),
             const SizedBox(height: 12),
-            OutlinedButton.icon(
-              onPressed: () => context.push('/cash-close'),
-              icon: const Icon(Icons.point_of_sale),
-              label: const Text('Cierre de caja'),
-            ),
+            if (session?.role == AuthRole.admin) ...[
+              OutlinedButton.icon(
+                onPressed: () => context.push('/cash-close'),
+                icon: const Icon(Icons.point_of_sale),
+                label: const Text('Cierre de caja'),
+              ),
+              const SizedBox(height: 12),
+            ],
             const SizedBox(height: 16),
             if (hasTenant)
               Text('Comercio verificado: $tenantId')

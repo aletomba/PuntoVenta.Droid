@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/money.dart';
 import '../../core/providers.dart';
+import '../../core/tenant_operation_coordinator.dart';
 import '../../data/auth/auth_repository.dart';
 import '../../data/sales/sales_repository.dart';
 import 'sale_display_formatters.dart';
@@ -170,6 +171,16 @@ Future<void> _voidSale(
       ScaffoldMessenger.of(
         context,
       ).showSnackBar(SnackBar(content: Text(error.message)));
+    }
+  } on TenantOperationCancelledException {
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Se canceló porque cambió el comercio; no se anuló la venta.',
+          ),
+        ),
+      );
     }
   }
 }

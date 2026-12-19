@@ -49,9 +49,11 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
     setState(() => _saving = true);
     late final String saleId;
     try {
+      final session = await ref.read(authSessionProvider.future);
       saleId = await _salesRepository.createSale(
         cart: cart,
         paymentMethod: _paymentMethod,
+        userId: session?.userId,
       );
     } on SaleValidationException catch (error) {
       if (mounted) {

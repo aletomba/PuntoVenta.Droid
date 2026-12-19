@@ -5,6 +5,7 @@ import 'package:uuid/uuid.dart';
 import '../../core/providers.dart';
 import '../../core/tenant_operation_coordinator.dart';
 import '../../features/sales/cart_provider.dart';
+import '../auth/auth_repository.dart';
 import '../local/app_database.dart';
 
 class SaleValidationException implements Exception {
@@ -97,6 +98,13 @@ class SalesRepository {
     return (_database.select(
       _database.sales,
     )..orderBy([(sale) => OrderingTerm.desc(sale.date)])).watch();
+  }
+
+  Stream<List<Sale>> watchSalesForUser(String userId) {
+    return (_database.select(_database.sales)
+          ..where((sale) => sale.userId.equals(userId))
+          ..orderBy([(sale) => OrderingTerm.desc(sale.date)]))
+        .watch();
   }
 
   Future<SaleDetails?> getSaleDetails(String saleId) async {
@@ -248,6 +256,33 @@ class SalesRepository {
     required String actorUserId,
     required SaleActorRole actorRole,
     required String reason,
+  }) {
+    final coordinator = _operationCoordinator;
+    final tenantId = _tenantId;
+    if (coordinator == null || tenantId == null) {
+      return _voidSale(
+        saleId: saleId,
+        actorUserId: actorUserId,
+        actorRole: actorRole,
+        reason: reason,
+      );
+    }
+    return coordinator.run(
+      tenantId,
+      () => _voidSale(
+        saleId: saleId,
+        actorUserId: actorUserId,
+        actorRole: actorRole,
+        reason: reason,
+      ),
+    );
+  }
+
+  Future<Sale> _voidSale({
+    required String saleId,
+    required String actorUserId,
+    required SaleActorRole actorRole,
+    required String reason,
   }) async {
     if (actorRole != SaleActorRole.admin) {
       throw const SaleAuthorizationException('Solo Admin puede anular ventas.');
@@ -348,7 +383,12 @@ final salesRepositoryProvider = Provider<SalesRepository>((ref) {
 });
 
 final salesHistoryProvider = StreamProvider<List<Sale>>((ref) {
-  return ref.watch(salesRepositoryProvider).watchSales();
+  final session = ref.watch(authSessionProvider).asData?.value;
+  final repository = ref.watch(salesRepositoryProvider);
+  if (session?.role == AuthRole.cashier) {
+    return repository.watchSalesForUser(session!.userId);
+  }
+  return repository.watchSales();
 });
 
 final saleDetailsProvider = FutureProvider.family<SaleDetails?, String>((

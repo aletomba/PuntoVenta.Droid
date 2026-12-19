@@ -20,7 +20,13 @@ void main() {
   testWidgets('shows the POS home screen', (tester) async {
     await tester.pumpWidget(
       ProviderScope(
-        overrides: [tenantBootstrapProvider.overrideWith((ref) async {})],
+        overrides: [
+          tenantBootstrapProvider.overrideWith((ref) async {}),
+          authSessionProvider.overrideWith(
+            (ref) async =>
+                const AuthSession(userId: 'admin-user', role: AuthRole.admin),
+          ),
+        ],
         child: const PuntoVentaApp(),
       ),
     );

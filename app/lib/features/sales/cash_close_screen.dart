@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/money.dart';
+import '../../core/providers.dart';
+import '../../data/auth/auth_repository.dart';
 import '../../data/sales/sales_repository.dart';
 import 'sale_display_formatters.dart';
 
@@ -34,6 +36,16 @@ class _CashCloseScreenState extends ConsumerState<CashCloseScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final session = ref.watch(authSessionProvider);
+    final isAdmin = session.asData?.value?.role == AuthRole.admin;
+    if (session.isLoading) {
+      return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    }
+    if (!isAdmin) {
+      return const Scaffold(
+        body: Center(child: Text('Solo Admin puede ver el cierre de caja.')),
+      );
+    }
     final summary = ref.watch(cashCloseSummaryProvider(_selectedDay));
     return Scaffold(
       appBar: AppBar(title: const Text('Cierre de caja')),

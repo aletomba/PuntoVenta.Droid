@@ -1,6 +1,9 @@
+import 'dart:async';
+
 import 'package:drift/native.dart';
 import 'package:drift/drift.dart' show Value;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:punto_venta/core/tenant_operation_coordinator.dart';
 import 'package:punto_venta/data/local/app_database.dart';
 import 'package:punto_venta/data/products/products_repository.dart';
 import 'package:punto_venta/data/sales/sales_repository.dart';
@@ -307,6 +310,76 @@ void main() {
     expect(details.items, hasLength(1));
     expect(details.items.single.description, 'Bolsa');
     expect(await salesRepository.getSaleDetails('missing'), isNull);
+  });
+
+  test('cashier history includes only sales from that user', () async {
+    await database.batch((batch) {
+      batch.insertAll(database.sales, [
+        SalesCompanion.insert(
+          id: 'cashier-sale',
+          userId: const Value('cashier-user'),
+          date: DateTime.utc(2026, 1, 2),
+          totalCents: 100,
+          paymentMethod: 'cash',
+          status: 'active',
+        ),
+        SalesCompanion.insert(
+          id: 'other-sale',
+          userId: const Value('other-user'),
+          date: DateTime.utc(2026, 1, 1),
+          totalCents: 200,
+          paymentMethod: 'cash',
+          status: 'active',
+        ),
+      ]);
+    });
+
+    final cashierSales = await salesRepository
+        .watchSalesForUser('cashier-user')
+        .first;
+
+    expect(cashierSales.map((sale) => sale.id), ['cashier-sale']);
+  });
+
+  test('void waits for tenant operations before a tenant switch', () async {
+    const tenantA = 'tenant-a';
+    const tenantB = 'tenant-b';
+    final coordinator = TenantOperationCoordinator();
+    final activeStarted = Completer<void>();
+    final finishActive = Completer<void>();
+    var activeTenantId = tenantA;
+    final repository = SalesRepository(
+      database,
+      tenantId: tenantA,
+      operationCoordinator: coordinator,
+    );
+
+    final activeOperation = coordinator.run(tenantA, () async {
+      activeStarted.complete();
+      await finishActive.future;
+    });
+    await activeStarted.future;
+
+    final switchFuture = coordinator.switchTenant(
+      currentTenantId: () => activeTenantId,
+      targetTenantId: tenantB,
+      activate: () => activeTenantId = tenantB,
+    );
+    await Future<void>.delayed(Duration.zero);
+    final voidFuture = repository.voidSale(
+      saleId: 'missing-sale',
+      actorUserId: 'admin-user',
+      actorRole: SaleActorRole.admin,
+      reason: 'Prueba',
+    );
+
+    finishActive.complete();
+    await activeOperation;
+    await switchFuture;
+    await expectLater(
+      voidFuture,
+      throwsA(isA<TenantOperationCancelledException>()),
+    );
   });
 
   test(
