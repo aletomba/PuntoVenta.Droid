@@ -41,23 +41,44 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
 
   bool get _isTenantActive => ref.read(activeTenantIdProvider) == _tenantId;
 
-  Future<void> _confirmSale() async {
+  Future<void> _confirmSale(AsyncValue<AuthSession?> sessionState) async {
     final cart = ref.read(cartProvider);
     if (_saving || cart.items.isEmpty || !_isTenantActive) {
+      return;
+    }
+
+    if (sessionState.hasError) {
+      final error = sessionState.error;
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              error is AuthException
+                  ? error.message
+                  : 'No se pudo verificar la sesión.',
+            ),
+          ),
+        );
+      }
+      return;
+    }
+
+    final session = sessionState.asData?.value;
+    if (session == null ||
+        (session.role != AuthRole.admin && session.role != AuthRole.cashier)) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('La sesión venció o no tiene un usuario válido.'),
+          ),
+        );
+      }
       return;
     }
 
     setState(() => _saving = true);
     late final String saleId;
     try {
-      final session = await ref.read(authSessionProvider.future);
-      if (session == null ||
-          (session.role != AuthRole.admin &&
-              session.role != AuthRole.cashier)) {
-        throw const SaleValidationException(
-          'La sesión venció o no tiene un usuario válido.',
-        );
-      }
       saleId = await _salesRepository.createSale(
         cart: cart,
         paymentMethod: _paymentMethod,
@@ -143,6 +164,7 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final sessionState = ref.watch(authSessionProvider);
     final cart = ref.watch(cartProvider);
     final notifier = ref.read(cartProvider.notifier);
 
@@ -222,7 +244,11 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
                 ),
                 const SizedBox(height: 24),
                 FilledButton(
-                  onPressed: _saving ? null : _confirmSale,
+                  onPressed:
+                      _saving ||
+                          (sessionState.isLoading && !sessionState.hasError)
+                      ? null
+                      : () => _confirmSale(sessionState),
                   child: Text(_saving ? 'Guardando...' : 'Confirmar venta'),
                 ),
               ],

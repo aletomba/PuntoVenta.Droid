@@ -125,11 +125,20 @@ class SalesRepository {
     String saleId,
     String userId,
   ) async {
-    final details = await getSaleDetails(saleId);
-    if (details?.sale.userId != userId) {
+    final sale =
+        await (_database.select(_database.sales)..where(
+              (candidate) =>
+                  candidate.id.equals(saleId) & candidate.userId.equals(userId),
+            ))
+            .getSingleOrNull();
+    if (sale == null) {
       return null;
     }
-    return details;
+
+    final items = await (_database.select(
+      _database.saleItems,
+    )..where((item) => item.saleId.equals(saleId))).get();
+    return SaleDetails(sale: sale, items: items);
   }
 
   Stream<CashCloseSummary> watchCashClose(DateTime day) {
@@ -393,20 +402,26 @@ final salesRepositoryProvider = Provider<SalesRepository>((ref) {
   );
 });
 
-final salesHistoryProvider = StreamProvider<List<Sale>>((ref) {
-  final sessionState = ref.watch(authSessionProvider);
-  if (sessionState.isLoading || sessionState.hasError) {
-    return const Stream<List<Sale>>.empty();
-  }
-  final session = sessionState.asData?.value;
+final salesHistoryProvider = StreamProvider<List<Sale>>((ref) async* {
+  final session = await ref.watch(authSessionProvider.future);
   final repository = ref.watch(salesRepositoryProvider);
   if (session?.role == AuthRole.cashier) {
-    return repository.watchSalesForUser(session!.userId);
+    final userId = session!.userId.trim();
+    if (userId.isEmpty) {
+      throw const SaleAuthorizationException(
+        'La sesión no identifica a un usuario para ver el historial.',
+      );
+    }
+    yield* repository.watchSalesForUser(userId);
+    return;
   }
   if (session?.role == AuthRole.admin) {
-    return repository.watchSales();
+    yield* repository.watchSales();
+    return;
   }
-  return const Stream<List<Sale>>.empty();
+  throw const SaleAuthorizationException(
+    'No se pudo verificar el rol para cargar el historial.',
+  );
 });
 
 final saleDetailsProvider = FutureProvider.family<SaleDetails?, String>((
@@ -423,16 +438,6 @@ final saleDetailsProvider = FutureProvider.family<SaleDetails?, String>((
       : sessionState.role == AuthRole.admin
       ? await repository.getSaleDetails(saleId)
       : null;
-  if (details == null) {
-    return null;
-  }
-  if (sessionState.role == AuthRole.cashier &&
-      details.sale.userId != sessionState.userId) {
-    return null;
-  }
-  if (sessionState.role == AuthRole.unknown) {
-    return null;
-  }
   return details;
 });
 

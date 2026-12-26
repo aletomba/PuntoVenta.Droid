@@ -136,23 +136,33 @@ void main() {
 
   testWidgets('Admin can open the cash close screen', (tester) async {
     final database = AppDatabase.forTesting(NativeDatabase.memory());
+    final container = ProviderContainer(
+      overrides: [
+        appDatabaseProvider.overrideWithValue(database),
+        authSessionProvider.overrideWith(
+          (ref) async =>
+              const AuthSession(userId: 'admin-user', role: AuthRole.admin),
+        ),
+      ],
+    );
     await tester.pumpWidget(
-      ProviderScope(
-        overrides: [
-          appDatabaseProvider.overrideWithValue(database),
-          authSessionProvider.overrideWith(
-            (ref) async =>
-                const AuthSession(userId: 'admin-user', role: AuthRole.admin),
-          ),
-        ],
+      UncontrolledProviderScope(
+        container: container,
         child: const MaterialApp(home: CashCloseScreen()),
       ),
     );
-    await tester.pumpAndSettle();
+    for (var attempt = 0; attempt < 10; attempt++) {
+      if (find.text('Total del día').evaluate().isNotEmpty) {
+        break;
+      }
+      await tester.pump(const Duration(milliseconds: 100));
+    }
 
     expect(find.text('Total del día'), findsOneWidget);
 
     await tester.pumpWidget(const SizedBox.shrink());
+    container.dispose();
+    await tester.pump(const Duration(milliseconds: 100));
     await database.close();
   });
 
@@ -186,8 +196,44 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('No hay ventas registradas.'), findsOneWidget);
+    expect(
+      find.text(
+        'No se pudo cargar el historial: '
+        'No se pudo verificar el rol para cargar el historial.',
+      ),
+      findsOneWidget,
+    );
     expect(find.textContaining('hidden-sale'), findsNothing);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await database.close();
+  });
+
+  testWidgets('history shows an error when session verification fails', (
+    tester,
+  ) async {
+    final database = AppDatabase.forTesting(NativeDatabase.memory());
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          appDatabaseProvider.overrideWithValue(database),
+          authSessionProvider.overrideWith((ref) async {
+            throw const AuthException('No se pudo verificar la sesión.');
+          }),
+        ],
+        child: const MaterialApp(home: SalesHistoryScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      find.textContaining(
+        'No se pudo cargar el historial: '
+        'No se pudo verificar la sesión.',
+      ),
+      findsOneWidget,
+    );
+    expect(find.byType(CircularProgressIndicator), findsNothing);
 
     await tester.pumpWidget(const SizedBox.shrink());
     await database.close();
